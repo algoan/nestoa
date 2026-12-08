@@ -166,6 +166,29 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn deep_trees_keep_a_bounded_number_of_descriptors() {
+        // `/dev/fd` lists the descriptors of the whole process, so the walk is
+        // measured in a child running this test alone, away from parallel tests.
+        const CHILD: &str = "NESTOA_DISCOVER_DESCRIPTORS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "discover::tests::deep_trees_keep_a_bounded_number_of_descriptors",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+
         let root =
             std::env::temp_dir().join(format!("nestoa-discover-deep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -183,9 +206,9 @@ mod tests {
             entry.unwrap();
             peak = peak.max(open_descriptors());
         }
-        // A few descriptors of slack for tests running concurrently.
+        // walkdir may open one more descriptor to resolve a link.
         assert!(
-            peak - before <= MAX_OPEN_DESCRIPTORS + 8,
+            peak - before <= MAX_OPEN_DESCRIPTORS + 1,
             "{} descriptors open during the walk",
             peak - before
         );
