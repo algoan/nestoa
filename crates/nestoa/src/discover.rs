@@ -46,8 +46,7 @@ pub fn discover_files(
             push_if_ts(&start, root, &exclude, &mut out);
             continue;
         }
-        for entry in walkdir::WalkDir::new(&start)
-            .follow_links(true)
+        for entry in walker(&start)
             .into_iter()
             .filter_entry(|e| !(e.file_type().is_dir() && is_match(&excluded_dirs, e.path(), root)))
             .filter_map(|e| e.inspect_err(|e| crate::diag::warn(e)).ok())
@@ -61,6 +60,16 @@ pub fn discover_files(
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// walkdir keeps one stream per directory level open (two when following
+/// links) unless bounded, so a deep tree could exhaust the descriptor limit.
+const MAX_OPEN_DESCRIPTORS: usize = 32;
+
+fn walker(start: &Path) -> walkdir::WalkDir {
+    walkdir::WalkDir::new(start)
+        .follow_links(true)
+        .max_open(MAX_OPEN_DESCRIPTORS)
 }
 
 fn push_if_ts(path: &Path, root: &Path, exclude: &globset::GlobSet, out: &mut Vec<PathBuf>) {
@@ -152,6 +161,37 @@ mod tests {
         let excludes = ["**/dist/**", "**/*.spec.ts", "linked/generated/**"].map(String::from);
         let found = discover_files(&top.join("dist/svc"), &includes, &excludes).unwrap();
         assert_eq!(found, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deep_trees_keep_a_bounded_number_of_descriptors() {
+        let root =
+            std::env::temp_dir().join(format!("nestoa-discover-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let leaf = (0..100)
+            .fold(PathBuf::from("src"), |dir, _| dir.join("d"))
+            .join("leaf.ts");
+        std::fs::create_dir_all(root.join(&leaf).parent().unwrap()).unwrap();
+        std::fs::write(root.join(&leaf), "").unwrap();
+        let root = root.canonicalize().unwrap();
+
+        let open_descriptors = || std::fs::read_dir("/dev/fd").unwrap().count();
+        let before = open_descriptors();
+        let mut peak = before;
+        for entry in walker(&root.join("src")) {
+            entry.unwrap();
+            peak = peak.max(open_descriptors());
+        }
+        // A few descriptors of slack for tests running concurrently.
+        assert!(
+            peak - before <= MAX_OPEN_DESCRIPTORS + 8,
+            "{} descriptors open during the walk",
+            peak - before
+        );
+
+        let found = discover_files(&root, &["src".to_string()], &[]).unwrap();
+        assert_eq!(found, [root.join(leaf)]);
     }
 
     #[test]
