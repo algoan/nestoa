@@ -88,12 +88,14 @@ jobs:
             target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
             musl: true
+          # The binary targets the Rust default minimum macOS, whatever the
+          # runner. macos-15-intel is the last Intel image.
           - tag: darwin-x64
             target: x86_64-apple-darwin
-            os: macos-14-large
+            os: macos-15-intel
           - tag: darwin-arm64
             target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
           - tag: win32-x64-msvc
             target: x86_64-pc-windows-msvc
             os: windows-latest
