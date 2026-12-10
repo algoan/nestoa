@@ -14,58 +14,49 @@
 const fs = require("fs");
 const path = require("path");
 
-const repoRoot = path.join(__dirname, "..");
-const cargoTomlPath = path.join(repoRoot, "Cargo.toml");
-const cargoLockPath = path.join(repoRoot, "Cargo.lock");
-
-function main() {
-  const version = process.argv[2] || process.env.VERSION;
-  if (!version) {
-    console.error("usage: stamp-cargo-version.js <version>");
-    process.exit(2);
-  }
+function stamp({ root, version }) {
+  if (!version) throw new Error("missing version");
   if (!/^\d+\.\d+\.\d+(?:[-+].+)?$/.test(version)) {
-    console.error(`invalid semver version: ${version}`);
-    process.exit(2);
+    throw new Error(`invalid semver version: ${version}`);
   }
 
   // --- Cargo.toml: the version under [workspace.package] ------------------
-  let toml = fs.readFileSync(cargoTomlPath, "utf8");
+  const cargoTomlPath = path.join(root, "Cargo.toml");
+  const toml = fs.readFileSync(cargoTomlPath, "utf8");
   const section = "[workspace.package]";
   const idx = toml.indexOf(section);
-  if (idx === -1) {
-    console.error(`could not find ${section} in Cargo.toml`);
-    process.exit(1);
-  }
+  if (idx === -1) throw new Error(`could not find ${section} in Cargo.toml`);
   // Replace the first `version = "..."` line after [workspace.package].
-  const before = toml.slice(0, idx);
-  let after = toml.slice(idx);
-  const replaced = after.replace(
-    /^version = "[^"]*"/m,
-    `version = "${version}"`,
-  );
+  const after = toml.slice(idx);
+  const replaced = after.replace(/^version = "[^"]*"/m, `version = "${version}"`);
   if (replaced === after) {
-    console.error("could not find version line under [workspace.package]");
-    process.exit(1);
+    throw new Error("could not find version line under [workspace.package]");
   }
-  toml = before + replaced;
-  fs.writeFileSync(cargoTomlPath, toml);
+  fs.writeFileSync(cargoTomlPath, toml.slice(0, idx) + replaced);
 
   // --- Cargo.lock: the nestoa package entry ------------------------------
+  // The Windows runner checks files out with CRLF line endings.
+  const cargoLockPath = path.join(root, "Cargo.lock");
   if (fs.existsSync(cargoLockPath)) {
-    let lock = fs.readFileSync(cargoLockPath, "utf8");
+    const lock = fs.readFileSync(cargoLockPath, "utf8");
     const lockReplaced = lock.replace(
-      /(name = "nestoa"\nversion = ")[^"]*(")/,
+      /(name = "nestoa"\r?\nversion = ")[^"]*(")/,
       `$1${version}$2`,
     );
-    if (lockReplaced === lock) {
-      console.error("could not find nestoa entry in Cargo.lock");
-      process.exit(1);
-    }
+    if (lockReplaced === lock) throw new Error("could not find nestoa entry in Cargo.lock");
     fs.writeFileSync(cargoLockPath, lockReplaced);
   }
-
-  console.log(`stamped Cargo workspace version -> ${version}`);
 }
 
-main();
+module.exports = { stamp };
+
+if (require.main === module) {
+  const version = process.argv[2] || process.env.VERSION;
+  try {
+    stamp({ root: path.join(__dirname, ".."), version });
+    console.log(`stamped Cargo workspace version -> ${version}`);
+  } catch (err) {
+    console.error(`${err.message}\nusage: stamp-cargo-version.js <version>`);
+    process.exit(1);
+  }
+}
