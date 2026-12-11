@@ -1,6 +1,7 @@
 //! Tests of message event extraction.
 
 use super::*;
+use crate::config::Publisher;
 use crate::parse::ParsingContext;
 
 mod consumers;
