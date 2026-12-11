@@ -130,10 +130,13 @@ Each publishing step skips what is already done, so a failed run can be
 re-run. Artifacts are uploaded as tarballs, since `actions/upload-artifact`
 drops the binaries' exec bit.
 
-npmjs.com authenticates the workflow by trusted publishing (OIDC), configured
-in each package's settings, and the packages carry a provenance attestation.
-npm only allows configuring trusted publishing once a package exists, so the
-workflow falls back to the `NPM_TOKEN` secret until it is.
+npmjs.com authenticates the workflow by trusted publishing (OIDC) only, with
+no token, and the packages carry a provenance attestation. Each package trusts
+the `release.yml` workflow of `algoan/nestoa`, set in its settings on npmjs.com
+or with `npm trust github <package> --repo algoan/nestoa --file release.yml
+--allow-publish`. npm only allows this once a package exists, so a new package,
+such as a new platform, is published once by hand by an owner of the `@algoan`
+scope and configured before the release that ships it.
 
 A user only downloads the platform package that matches their machine. On a
 platform without a platform package, there is no bundled binary to run. Set

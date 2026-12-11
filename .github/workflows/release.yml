@@ -172,10 +172,8 @@ jobs:
     env:
       VERSION: ${{ needs.validate.outputs.version }}
       GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # Only needed until npm trusted publishing is configured for every
-      # package, which npm only allows once a package exists. With it, npm
-      # authenticates with the workflow's OIDC token instead.
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # npmjs.com needs no token: npm authenticates with the workflow's OIDC
+      # token (trusted publishing, configured in each package's settings).
     steps:
       - uses: actions/checkout@v7
         with:
@@ -200,7 +198,6 @@ jobs:
           done
           cat > "$RUNNER_TEMP/.npmrc" <<'EOF'
           //npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN}
-          //registry.npmjs.org/:_authToken=${NPM_TOKEN}
           EOF
           echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/.npmrc" >> "$GITHUB_ENV"
 
