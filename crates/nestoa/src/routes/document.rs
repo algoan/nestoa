@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use swc_ecma_ast::Class;
 
-use crate::config::{Config, ErrorSchema, OpenApiVersion};
+use crate::config::{Config, ErrorSchema, OpenApiVersion, Security};
 use crate::dialect::{self, is_instance_data, is_name_keyed_map};
 use crate::errors;
 use crate::schema::ComponentSchemas;
@@ -19,11 +19,42 @@ use super::{AuthRequirement, HttpMethod, Route};
 /// `config.openapi_version` selects (3.1 natively; 3.0.3 via `dialect`).
 pub fn to_openapi(config: &Config, routes: &[Route], mut components: ComponentSchemas) -> Value {
     components.resolve_deferred();
+    let error_ref = error_body_ref(config, routes, &mut components);
+    let security = config.security.enabled.then_some(&config.security);
+    let (paths, secured) = path_operations(routes, &error_ref, security);
+
+    warn_param_name_conflicts(paths.keys());
+
+    let paths_json = sorted_paths(paths);
+    let comp = pruned_components(
+        &paths_json,
+        components.schemas,
+        security.filter(|_| secured),
+    );
+    let mut root = Map::new();
+    root.insert(
+        "openapi".into(),
+        Value::String(config.openapi_version.as_str().into()),
+    );
+    root.insert("info".into(), info(config));
+    root.insert("paths".into(), Value::Object(paths_json));
+    if !comp.is_empty() {
+        root.insert("components".into(), Value::Object(comp));
+    }
+    let mut doc = Value::Object(root);
+    if config.openapi_version == OpenApiVersion::V30 {
+        dialect::downgrade_to_30(&mut doc);
+    }
+    doc
+}
+
+/// The `$ref` of the body every error response references.
+fn error_body_ref(config: &Config, routes: &[Route], components: &mut ComponentSchemas) -> Value {
     // Every error response references one body: the project type
     // `errorResponses.schema` names, or a schema registered once, if any route
     // emits an error response, under a name no project schema takes.
     // Tree-shaking below drops it if nothing ends up referencing it.
-    let error_ref = match components.error_body.take() {
+    match components.error_body.take() {
         Some(body) => body,
         None => {
             let name = errors::error_schema_name(|n| components.schemas.contains_key(n));
@@ -36,8 +67,16 @@ pub fn to_openapi(config: &Config, routes: &[Route], mut components: ComponentSc
             }
             json!({ "$ref": format!("#/components/schemas/{name}") })
         }
-    };
-    let security = config.security.enabled.then_some(&config.security);
+    }
+}
+
+/// The operations of every path, by path then method in route order, and
+/// whether any of them requires the security scheme.
+fn path_operations(
+    routes: &[Route],
+    error_ref: &Value,
+    security: Option<&Security>,
+) -> (IndexMap<String, Map<String, Value>>, bool) {
     let mut secured = false;
     let mut paths: IndexMap<String, Map<String, Value>> = IndexMap::new();
     // NestJS registers handlers in declaration order and the router serves the
@@ -77,15 +116,18 @@ pub fn to_openapi(config: &Config, routes: &[Route], mut components: ComponentSc
             ));
         }
         let entry = paths.entry(r.path.clone()).or_default();
-        let op = operation(r, &error_ref, security);
+        let op = operation(r, error_ref, security);
         if security.is_some() {
             secured |= r.security != AuthRequirement::None;
         }
         entry.insert(r.method.as_lower().to_string(), Value::Object(op));
     }
+    (paths, secured)
+}
 
-    warn_param_name_conflicts(paths.keys());
-
+/// The paths, and the operations of each, sorted alphabetically, with unique
+/// `operationId`s.
+fn sorted_paths(paths: IndexMap<String, Map<String, Value>>) -> Map<String, Value> {
     // Sort paths, and the HTTP methods within each path, alphabetically. Routes
     // are collected in source/file order, so without this the output would drift
     // when the codebase is refactored (files moved, controllers reordered) even
@@ -98,47 +140,58 @@ pub fn to_openapi(config: &Config, routes: &[Route], mut components: ComponentSc
     for (p, ops) in sorted_paths {
         let mut sorted_ops: Vec<(String, Value)> = ops.into_iter().collect();
         sorted_ops.sort_by(|a, b| a.0.cmp(&b.0));
-        // A handler serving several paths or methods numbers its later
-        // operations, in document order.
-        for (_, op) in &mut sorted_ops {
-            let base = op["operationId"].as_str().unwrap_or_default().to_string();
-            let mut id = base.clone();
-            let mut n = 1;
-            while !operation_ids.insert(id.clone()) {
-                n += 1;
-                id = format!("{base}_{n}");
-            }
-            op["operationId"] = Value::String(id);
-        }
+        make_operation_ids_unique(&mut sorted_ops, &mut operation_ids);
         paths_json.insert(p, Value::Object(sorted_ops.into_iter().collect()));
     }
+    paths_json
+}
 
+/// Number the `operationId`s of `ops` already in `taken`, and add them to it.
+fn make_operation_ids_unique(
+    ops: &mut [(String, Value)],
+    taken: &mut std::collections::HashSet<String>,
+) {
+    // A handler serving several paths or methods numbers its later
+    // operations, in document order.
+    for (_, op) in ops {
+        let base = op["operationId"].as_str().unwrap_or_default().to_string();
+        let mut id = base.clone();
+        let mut n = 1;
+        while !taken.insert(id.clone()) {
+            n += 1;
+            id = format!("{base}_{n}");
+        }
+        op["operationId"] = Value::String(id);
+    }
+}
+
+fn info(config: &Config) -> Value {
     let mut info = Map::new();
     info.insert("title".into(), Value::String(config.info.title.clone()));
     info.insert("version".into(), Value::String(config.info.version.clone()));
     if let Some(d) = &config.info.description {
         info.insert("description".into(), Value::String(d.clone()));
     }
+    Value::Object(info)
+}
 
+/// The `components` object: the schemas the paths reach, sorted, and the
+/// security scheme when an operation requires it.
+fn pruned_components(
+    paths_json: &Map<String, Value>,
+    schemas: IndexMap<String, Value>,
+    security: Option<&Security>,
+) -> Map<String, Value> {
     // Tree-shake the component schemas: keep only those reachable from the
     // paths via `$ref`, following references transitively through other
     // schemas. Types are collected eagerly while lowering (a DTO may pull in
     // helper types that no route ultimately returns, or an interceptor may
     // replace a declared return type), so without this the document accumulates
     // orphaned schemas that bloat the output and confuse consumers.
-    let reachable = reachable_schemas(&paths_json, &components.schemas);
-
-    let mut root = Map::new();
-    root.insert(
-        "openapi".into(),
-        Value::String(config.openapi_version.as_str().into()),
-    );
-    root.insert("info".into(), Value::Object(info));
-    root.insert("paths".into(), Value::Object(paths_json));
+    let reachable = reachable_schemas(paths_json, &schemas);
     // Schemas are collected in type-encounter order, which also follows file
     // order; sort them for the same refactor-stability reason as paths.
-    let mut schema_pairs: Vec<(String, Value)> = components
-        .schemas
+    let mut schema_pairs: Vec<(String, Value)> = schemas
         .into_iter()
         .filter(|(name, _)| reachable.contains(name))
         .collect();
@@ -148,20 +201,13 @@ pub fn to_openapi(config: &Config, routes: &[Route], mut components: ComponentSc
         let schemas: Map<String, Value> = schema_pairs.into_iter().collect();
         comp.insert("schemas".into(), Value::Object(schemas));
     }
-    if let Some(scheme) = security.filter(|_| secured) {
+    if let Some(scheme) = security {
         comp.insert(
             "securitySchemes".into(),
             json!({ scheme.name.clone(): scheme.scheme.clone() }),
         );
     }
-    if !comp.is_empty() {
-        root.insert("components".into(), Value::Object(comp));
-    }
-    let mut doc = Value::Object(root);
-    if config.openapi_version == OpenApiVersion::V30 {
-        dialect::downgrade_to_30(&mut doc);
-    }
-    doc
+    comp
 }
 
 /// Component-schema name referenced by a `$ref` of the form
