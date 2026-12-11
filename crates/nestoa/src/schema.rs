@@ -29,6 +29,10 @@ pub struct ComponentSchemas {
     inlined: HashMap<(std::path::PathBuf, String), Value>,
     /// The same for the instantiations lowered in place (`Identity<void>`).
     inlined_instances: HashMap<InstantiationKey, Value>,
+    /// How many references to a schema still being lowered were handed out.
+    /// A schema lowered while this grew may read differently once that one is
+    /// complete (`Extract` cannot see into it yet), so it is not cached.
+    pending_reads: usize,
     /// The component names something referred back to while they were
     /// lowered, which have to be registered whatever their schema.
     referred_back: HashSet<String>,
@@ -793,6 +797,7 @@ impl<'a> SchemaCtx<'a> {
         if let Some(name) = self.components.by_decl.get(&key) {
             if !self.components.schemas.contains_key(name) {
                 self.components.referred_back.insert(name.clone());
+                self.components.pending_reads += 1;
             }
             return ref_value(name);
         }
@@ -823,6 +828,7 @@ impl<'a> SchemaCtx<'a> {
         let saved_owner = self.current_owner.replace(provisional.clone());
         let saved_env = self.type_env.take();
         let saved_inline = std::mem::replace(&mut self.inline_generics, false);
+        let reads = self.components.pending_reads;
         let schema = self.symbol_to_schema(decl_file, sym);
         self.current_owner = saved_owner;
         self.type_env = saved_env;
@@ -834,7 +840,9 @@ impl<'a> SchemaCtx<'a> {
         if in_place && !self.components.referred_back.contains(&provisional) {
             self.components.allocated.remove(&provisional);
             self.components.by_decl.remove(&key);
-            self.components.inlined.insert(key, schema.clone());
+            if self.components.pending_reads == reads {
+                self.components.inlined.insert(key, schema.clone());
+            }
             return schema;
         }
         let schema = wire_schema(schema);
@@ -1053,6 +1061,7 @@ impl<'a> SchemaCtx<'a> {
                 .insert(default_key.clone(), Some(name.clone()));
             name
         });
+        self.components.pending_reads += 1;
         Some(Some(ref_value(&name)))
     }
 
@@ -1082,6 +1091,7 @@ impl<'a> SchemaCtx<'a> {
             None => self.current_owner.clone(),
         };
         let saved = self.type_env.replace(env);
+        let reads = self.components.pending_reads;
         let schema = self.symbol_to_schema(decl_file, sym);
         self.type_env = saved;
         self.current_owner = saved_owner;
@@ -1093,12 +1103,15 @@ impl<'a> SchemaCtx<'a> {
         // A `void` or `never` instantiation (`Identity<void>`) is not named,
         // as for an alias of the keyword.
         let in_place = schema.is_null() || is_never_schema(&schema);
+        let cacheable = in_place && self.components.pending_reads == reads;
         match name {
             Some(name) if in_place && !self.components.recursive.contains(&name) => {
                 self.components.allocated.remove(&name);
-                self.components
-                    .inlined_instances
-                    .insert(key, schema.clone());
+                if cacheable {
+                    self.components
+                        .inlined_instances
+                        .insert(key, schema.clone());
+                }
                 schema
             }
             Some(name) => {
@@ -1114,7 +1127,7 @@ impl<'a> SchemaCtx<'a> {
                 ref_value(&name)
             }
             None => {
-                if in_place {
+                if cacheable {
                     self.components
                         .inlined_instances
                         .insert(key, schema.clone());
@@ -1129,6 +1142,7 @@ impl<'a> SchemaCtx<'a> {
     fn refer_back(&mut self, idx: usize) -> String {
         let name = self.reserve_instantiation_name(idx);
         self.components.recursive.insert(name.clone());
+        self.components.pending_reads += 1;
         name
     }
 
@@ -1333,6 +1347,7 @@ impl<'a> SchemaCtx<'a> {
         self.components
             .deferred
             .push((name.clone(), schema, edit.clone()));
+        self.components.pending_reads += 1;
         ref_value(&name)
     }
 
@@ -5487,6 +5502,31 @@ mod tests {
         let (_, schemas) = lower_component(&chain, &chain, "Holder");
         assert_eq!(schemas.keys().collect::<Vec<_>>(), ["Holder"]);
         assert_eq!(schemas["Holder"]["properties"]["never"], json!({"not": {}}));
+    }
+
+    #[test]
+    fn a_result_lowered_against_an_unfinished_type_is_not_reused() {
+        let dto = "export type Tree<T> = string | { value?: Result<T> };\n\
+                   export type Result<T> = Extract<Tree<T>, string>;\n\
+                   export type Plain = Extract<Node, string>;\n\
+                   export type Node = string | { value?: Plain };";
+        let (_, schemas) = lower_component(
+            dto,
+            "import { Tree, Result, Node, Plain } from './dto';\n\
+             export interface Out {\n\
+               tree: Tree<string>; result: Result<string>; node: Node; plain: Plain;\n\
+             }",
+            "Out",
+        );
+        let resolved = |key: &str| {
+            let schema = &schemas["Out"]["properties"][key];
+            match schema["$ref"].as_str() {
+                Some(r) => schemas[r.trim_start_matches("#/components/schemas/")].clone(),
+                None => schema.clone(),
+            }
+        };
+        assert_eq!(resolved("result"), json!({"type": "string"}));
+        assert_eq!(resolved("plain"), json!({"type": "string"}));
     }
 
     #[test]
