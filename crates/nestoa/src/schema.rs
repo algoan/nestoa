@@ -840,7 +840,9 @@ impl<'a> SchemaCtx<'a> {
         let schema = wire_schema(schema);
         // A collision (provisional != base) may still be a duplicate: reuse an
         // earlier sibling with an identical shape instead of adding a copy.
+        // Not one referred back to: those references hold the provisional name.
         if provisional != base
+            && !self.components.referred_back.contains(&provisional)
             && let Some(siblings) = self.components.by_base.get(&base).cloned()
         {
             for existing in siblings {
@@ -5487,6 +5489,45 @@ mod tests {
         let (_, schemas) = lower_component(&chain, &chain, "Holder");
         assert_eq!(schemas.keys().collect::<Vec<_>>(), ["Holder"]);
         assert_eq!(schemas["Holder"]["properties"]["never"], json!({"not": {}}));
+    }
+
+    #[test]
+    fn a_component_referred_back_to_is_not_deduplicated_away() {
+        let (project, dir) = project_from(&[
+            ("a.ts", "export type Missing = unknown;"),
+            (
+                "b.ts",
+                "export type Missing = Extract<Box, string> | undefined;\n\
+                 export interface Box { value?: Missing; }\n\
+                 export interface Root { missing?: Missing; }",
+            ),
+            (
+                "main.ts",
+                "import { Missing } from './a';\n\
+                 import { Root } from './b';\n\
+                 export interface Holder { unknown: Missing; root: Root; }",
+            ),
+        ]);
+        let mut components = ComponentSchemas::default();
+        let mut ctx = SchemaCtx {
+            project: &project,
+            components: &mut components,
+            type_env: None,
+            inline_generics: false,
+            current_owner: None,
+            instantiating: Vec::new(),
+            passthrough_types: &[],
+        };
+        let (decl_file, sym) = project.resolve(&dir.join("main.ts"), "Holder").unwrap();
+        ctx.component_ref(&decl_file, "Holder", &sym);
+        let text = serde_json::to_string(&components.schemas).unwrap();
+        for target in text.split("#/components/schemas/").skip(1) {
+            let name = &target[..target.find('"').unwrap()];
+            assert!(
+                components.schemas.contains_key(name),
+                "dangling {name}: {text}"
+            );
+        }
     }
 
     #[test]
