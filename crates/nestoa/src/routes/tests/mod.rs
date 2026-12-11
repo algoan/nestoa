@@ -1,6 +1,7 @@
 //! Tests of route extraction and of the OpenAPI document built from the routes.
 
 use super::*;
+use indexmap::IndexMap;
 
 mod controllers;
 mod document;
