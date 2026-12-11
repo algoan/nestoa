@@ -9,8 +9,9 @@ use crate::constval::object_value;
 use crate::schema::{ComponentSchemas, decorator_name, describe};
 use crate::symbols::Project;
 
+use super::decorators::entity_name;
 use super::param_merge::object_members;
-use super::{Extractor, JSON, MULTIPART, RequestBody, entity_name};
+use super::{Extractor, JSON, MULTIPART, RequestBody};
 
 /// What a file-upload interceptor (`FileInterceptor('cover')`) reads from a
 /// multipart body.

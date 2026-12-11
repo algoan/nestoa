@@ -7,7 +7,7 @@ use crate::constval::object_value;
 use crate::errors;
 use crate::schema::decorator_name;
 
-use super::first_arg;
+use super::decorators::first_arg;
 
 /// HTTP status codes thrown directly in a handler body via `throw new
 /// <HttpException>(...)`, mapped through `errors::exception_status`. The whole

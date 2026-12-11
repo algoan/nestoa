@@ -10,11 +10,10 @@ use crate::constval::object_value;
 use crate::jsdoc::JsDoc;
 use crate::schema::{SchemaCtx, decorator_name, wire_schema};
 
+use super::decorators::{class_name, first_arg, literal_json};
 use super::param_merge::{IGNORED_HEADERS, PipeEffects, object_members, pipe_effects};
 use super::uploads::BodyField;
-use super::{
-    Extractor, JSON, ParamLocation, RequestBody, RouteParam, class_name, first_arg, literal_json,
-};
+use super::{Extractor, JSON, ParamLocation, RequestBody, RouteParam};
 
 impl<'a> Extractor<'a> {
     /// The query parameters a custom decorator is declared to read, each
