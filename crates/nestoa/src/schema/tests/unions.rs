@@ -1,6 +1,7 @@
 //! Tests of unions, nullability, never/undefined/void, literal types and numeric keys.
 
 use super::*;
+use crate::schema::names::js_number_key;
 
 #[test]
 fn unions_use_any_of_so_overlapping_members_validate() {
