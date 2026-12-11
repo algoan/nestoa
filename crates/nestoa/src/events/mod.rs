@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use swc_common::Spanned;
 use swc_ecma_ast::{
     CallExpr, Callee, Class, ClassMember, Expr, Function, Lit, MemberProp, ParamOrTsParamProp, Pat,
-    Prop, PropOrSpread, TsEntityName, TsParamPropParam, TsType, VarDeclarator,
+    Prop, PropOrSpread, TsEntityName, TsParamPropParam, TsType,
 };
 use swc_ecma_visit::{Visit, VisitWith};
 
@@ -18,6 +18,10 @@ use crate::config::{AsyncApi, Config, Publisher};
 use crate::routes::{first_arg, module_classes, prop_name_text, strip_suffix_ci};
 use crate::schema::{ComponentSchemas, SchemaCtx, decorator_name, wire_schema};
 use crate::symbols::{Project, Symbol};
+
+mod scope;
+
+use scope::{Binding, MemberScan, Scope, declared_type};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Action {
@@ -1103,25 +1107,6 @@ fn object_member(
     })
 }
 
-/// The type of a binding declared `ty`, `T | undefined` when declared with
-/// `?`: it lowers to the same schema, and admits `undefined`.
-fn declared_type(ty: &TsType, optional: bool) -> TsType {
-    use swc_ecma_ast::{TsKeywordType, TsKeywordTypeKind, TsUnionOrIntersectionType, TsUnionType};
-    if !optional {
-        return ty.clone();
-    }
-    TsType::TsUnionOrIntersectionType(TsUnionOrIntersectionType::TsUnionType(TsUnionType {
-        span: ty.span(),
-        types: vec![
-            Box::new(ty.clone()),
-            Box::new(TsType::TsKeywordType(TsKeywordType {
-                span: ty.span(),
-                kind: TsKeywordTypeKind::TsUndefinedKeyword,
-            })),
-        ],
-    }))
-}
-
 /// A declared type, with the file it is written in.
 type Declared = Option<(PathBuf, TsType)>;
 
@@ -1232,145 +1217,6 @@ fn class_fields(chain: &[(PathBuf, Class)]) -> HashMap<String, Declared> {
         }
     }
     fields
-}
-
-struct Scope<'s> {
-    /// `None` for a name bound more than once in the member.
-    locals: &'s HashMap<String, Option<Binding>>,
-    fields: &'s HashMap<String, Declared>,
-    /// The declared return type of each method of the class.
-    methods: &'s HashMap<String, Declared>,
-}
-
-#[derive(Clone)]
-enum Binding {
-    Type(TsType),
-    Init(Expr),
-}
-
-/// The calls in a member, and the names it binds — parameters and
-/// variables, of nested functions too — with what they are declared with.
-/// Scopes are not told apart: a name bound twice is ambiguous.
-#[derive(Default)]
-struct MemberScan {
-    calls: Vec<CallExpr>,
-    bindings: HashMap<String, Option<Binding>>,
-}
-
-impl MemberScan {
-    fn declarator(&mut self, d: &VarDeclarator, constant: bool) {
-        let Pat::Ident(i) = &d.name else {
-            return self.bind_pat(&d.name);
-        };
-        let binding = match (&i.type_ann, &d.init) {
-            (Some(t), _) => Some(Binding::Type((*t.type_ann).clone())),
-            (None, Some(init)) if constant => Some(Binding::Init((**init).clone())),
-            _ => None,
-        };
-        self.bind(i.id.sym.to_string(), binding);
-    }
-
-    fn bind(&mut self, name: String, binding: Option<Binding>) {
-        self.bindings
-            .entry(name)
-            .and_modify(|b| *b = None)
-            .or_insert(binding);
-    }
-
-    fn bind_pat(&mut self, pat: &Pat) {
-        match pat {
-            Pat::Ident(i) => self.bind(
-                i.id.sym.to_string(),
-                i.type_ann
-                    .as_ref()
-                    .map(|t| Binding::Type(declared_type(&t.type_ann, i.id.optional))),
-            ),
-            Pat::Assign(a) => self.bind_pat(&a.left),
-            // Destructured names shadow too, of a type not inferred.
-            Pat::Array(a) => a.elems.iter().flatten().for_each(|p| self.bind_pat(p)),
-            Pat::Rest(r) => self.bind_pat(&r.arg),
-            Pat::Object(o) => {
-                for prop in &o.props {
-                    match prop {
-                        swc_ecma_ast::ObjectPatProp::KeyValue(kv) => self.bind_pat(&kv.value),
-                        swc_ecma_ast::ObjectPatProp::Assign(a) => {
-                            self.bind(a.key.sym.to_string(), None)
-                        }
-                        swc_ecma_ast::ObjectPatProp::Rest(r) => self.bind_pat(&r.arg),
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-impl Visit for MemberScan {
-    fn visit_call_expr(&mut self, c: &CallExpr) {
-        self.calls.push(c.clone());
-        c.visit_children_with(self);
-    }
-
-    /// `a?.b(…)` and `a.b?.(…)`, as a plain call.
-    fn visit_opt_call(&mut self, c: &swc_ecma_ast::OptCall) {
-        self.calls.push(CallExpr {
-            span: c.span,
-            ctxt: c.ctxt,
-            callee: Callee::Expr(c.callee.clone()),
-            args: c.args.clone(),
-            type_args: c.type_args.clone(),
-        });
-        c.visit_children_with(self);
-    }
-
-    fn visit_var_decl(&mut self, v: &swc_ecma_ast::VarDecl) {
-        // A `let` or `var` may be reassigned: its initializer isn't its value.
-        let constant = v.kind == swc_ecma_ast::VarDeclKind::Const;
-        for d in &v.decls {
-            self.declarator(d, constant);
-        }
-        v.visit_children_with(self);
-    }
-
-    fn visit_catch_clause(&mut self, c: &swc_ecma_ast::CatchClause) {
-        if let Some(p) = &c.param {
-            self.bind_pat(p);
-        }
-        c.visit_children_with(self);
-    }
-
-    fn visit_fn_decl(&mut self, f: &swc_ecma_ast::FnDecl) {
-        self.bind(f.ident.sym.to_string(), None);
-        f.visit_children_with(self);
-    }
-
-    fn visit_class_decl(&mut self, c: &swc_ecma_ast::ClassDecl) {
-        self.bind(c.ident.sym.to_string(), None);
-    }
-
-    /// A nested class has its own `this`, whose fields are not read.
-    fn visit_class(&mut self, _: &Class) {}
-
-    fn visit_param(&mut self, p: &swc_ecma_ast::Param) {
-        self.bind_pat(&p.pat);
-        p.visit_children_with(self);
-    }
-
-    /// A constructor parameter property is a parameter too.
-    fn visit_ts_param_prop(&mut self, p: &swc_ecma_ast::TsParamProp) {
-        match &p.param {
-            TsParamPropParam::Ident(i) => self.bind_pat(&Pat::Ident(i.clone())),
-            TsParamPropParam::Assign(a) => self.bind_pat(&a.left),
-        }
-        p.visit_children_with(self);
-    }
-
-    fn visit_arrow_expr(&mut self, a: &swc_ecma_ast::ArrowExpr) {
-        for p in &a.params {
-            self.bind_pat(p);
-        }
-        a.visit_children_with(self);
-    }
 }
 
 #[cfg(test)]
