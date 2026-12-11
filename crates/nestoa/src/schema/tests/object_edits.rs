@@ -1,6 +1,7 @@
 //! Tests of property-set edits: Partial, Pick, Omit, their mapped-type helpers, and flattening.
 
 use super::*;
+use crate::schema::edit::merge_keyword;
 
 const BASE_AND_CHILD: &str = "export class Base { id: string; secret: string; }\n\
     export class Child extends Base { extra: string; note?: string; }";
