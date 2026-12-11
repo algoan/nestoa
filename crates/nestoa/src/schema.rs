@@ -326,7 +326,7 @@ impl<'a> SchemaCtx<'a> {
             },
             TsType::TsArrayType(TsArrayType { elem_type, .. }) => json!({
                 "type": "array",
-                "items": self.ts_type_to_schema(file, elem_type),
+                "items": self.nested_schema(file, elem_type),
             }),
             TsType::TsTupleType(t) => {
                 let mut prefix = Vec::new();
@@ -348,15 +348,10 @@ impl<'a> SchemaCtx<'a> {
                             .unwrap_or_else(|| {
                                 (Vec::new(), self.unsupported(file, operand, "rest element"))
                             });
-                            prefix.extend(more);
-                            // `never`, `undefined` and `void` elements all lower
-                            // to JSON `null`; only `never` forbids the positions.
+                            prefix.extend(more.into_iter().map(wire_schema));
                             tail = match rest_tail {
-                                Value::Null if self.is_never_array(file, operand, 0) => {
-                                    Value::Bool(false)
-                                }
-                                Value::Null => json!({}),
-                                tail => tail,
+                                tail if is_never_schema(&tail) => Value::Bool(false),
+                                tail => wire_schema(tail),
                             };
                         }
                         Some(_) => {
@@ -365,7 +360,7 @@ impl<'a> SchemaCtx<'a> {
                             schema["items"] = json!({});
                             return schema;
                         }
-                        None => prefix.push(self.ts_type_to_schema(file, &e.ty)),
+                        None => prefix.push(self.nested_schema(file, &e.ty)),
                     }
                 }
                 tuple_schema(prefix, tail)
@@ -459,19 +454,27 @@ impl<'a> SchemaCtx<'a> {
                             Some(Value::Array(a)) if a.iter().any(|v| v.is_null()),
                         )
                 });
+                let all_never = parts.iter().all(is_never_schema);
+                let all_placeholders = parts.iter().all(|p| p.is_null() || is_never_schema(p));
                 // Drop the members with no wire representation: the `null` branch
-                // (folded into `nullable` above) and the JSON-null placeholder
-                // that `void`/`undefined`/`never` lower to — a `T | undefined`
-                // property is already expressed by leaving it out of `required`.
+                // (folded into `nullable` above), `never`, and the placeholder
+                // `void`/`undefined` lower to — a `T | undefined` property is
+                // already expressed by leaving it out of `required`.
                 let non_null: Vec<Value> = parts
                     .into_iter()
                     .filter(|p| {
-                        p.is_object() && p.get("type").and_then(|t| t.as_str()) != Some("null")
+                        p.is_object()
+                            && !is_never_schema(p)
+                            && p.get("type").and_then(|t| t.as_str()) != Some("null")
                     })
                     .collect();
                 let schema = if non_null.is_empty() {
                     return if nullable {
                         json!({ "type": "null" })
+                    } else if all_never {
+                        never_schema()
+                    } else if all_placeholders {
+                        Value::Null
                     } else {
                         json!({})
                     };
@@ -510,7 +513,7 @@ impl<'a> SchemaCtx<'a> {
                 let parts: Vec<Value> = it
                     .types
                     .iter()
-                    .map(|t| self.ts_type_to_schema(file, t))
+                    .map(|t| self.nested_schema(file, t))
                     .collect();
                 json!({ "allOf": parts })
             }
@@ -601,7 +604,7 @@ impl<'a> SchemaCtx<'a> {
                 if let Some(args) = &r.type_params
                     && let Some(first) = args.params.first()
                 {
-                    return json!({ "type": "array", "items": self.ts_type_to_schema(file, first) });
+                    return json!({ "type": "array", "items": self.nested_schema(file, first) });
                 }
                 return json!({ "type": "array" });
             }
@@ -639,7 +642,7 @@ impl<'a> SchemaCtx<'a> {
                 {
                     return json!({
                         "type": "array",
-                        "items": self.element_schema(file, first),
+                        "items": self.nested_schema(file, first),
                         "uniqueItems": true,
                     });
                 }
@@ -650,7 +653,7 @@ impl<'a> SchemaCtx<'a> {
                 {
                     return json!({
                         "type": "object",
-                        "additionalProperties": self.element_schema(file, value_t),
+                        "additionalProperties": self.nested_schema(file, value_t),
                     });
                 }
             }
@@ -693,7 +696,7 @@ impl<'a> SchemaCtx<'a> {
                 if let Some(args) = &r.type_params
                     && let [key_t, value_t] = args.params.as_slice()
                 {
-                    let value = self.ts_type_to_schema(file, value_t);
+                    let value = self.nested_schema(file, value_t);
                     if let Some(keys) = self.string_union_keys(file, key_t, 0) {
                         let props: Map<String, Value> =
                             keys.iter().map(|k| (k.clone(), value.clone())).collect();
@@ -809,6 +812,14 @@ impl<'a> SchemaCtx<'a> {
         self.current_owner = saved_owner;
         self.type_env = saved_env;
         self.inline_generics = saved_inline;
+        // An alias of `void`/`undefined` (`type NoContent = void`) or `never`
+        // is not named: each reference lowers as the keyword would, so that a
+        // union drops it and a response is left out.
+        if schema.is_null() || is_never_schema(&schema) {
+            self.components.allocated.remove(&provisional);
+            self.components.by_decl.remove(&key);
+            return schema;
+        }
         // A collision (provisional != base) may still be a duplicate: reuse an
         // earlier sibling with an identical shape instead of adding a copy.
         if provisional != base
@@ -1059,8 +1070,12 @@ impl<'a> SchemaCtx<'a> {
         // instantiation makes a later route binding the same arguments reuse it.
         let (_, _, name) = self.instantiating.pop().expect("instantiation in flight");
         match name {
-            // A `void` instantiation (`Identity<void>`) has no schema to name.
-            Some(name) if schema.is_null() && !self.components.recursive.contains(&name) => {
+            // A `void` or `never` instantiation (`Identity<void>`) is not named,
+            // as for an alias of the keyword.
+            Some(name)
+                if (schema.is_null() || is_never_schema(&schema))
+                    && !self.components.recursive.contains(&name) =>
+            {
                 self.components.allocated.remove(&name);
                 schema
             }
@@ -1115,7 +1130,7 @@ impl<'a> SchemaCtx<'a> {
                 let schema = p
                     .type_ann
                     .as_ref()
-                    .map(|t| self.ts_type_to_schema(file, &t.type_ann))
+                    .map(|t| self.nested_schema(file, &t.type_ann))
                     .unwrap_or_else(|| json!({}));
                 props.insert(name.clone(), schema);
                 if !p.optional
@@ -1363,7 +1378,7 @@ impl<'a> SchemaCtx<'a> {
             return None;
         }
         let mut schema = match (member.type_ann, member.init) {
-            (Some(t), _) => self.ts_type_to_schema(file, &t.type_ann),
+            (Some(t), _) => self.nested_schema(file, &t.type_ann),
             (None, Some(init)) => self.initializer_schema(file, init),
             (None, None) => json!({}),
         };
@@ -1605,15 +1620,10 @@ impl<'a> SchemaCtx<'a> {
         }
     }
 
-    /// A collection's element schema. `never`, `undefined` and `void` lower to
-    /// a JSON `null` placeholder, which is no schema: `never` admits nothing,
-    /// and the other two serialize as `null` or not at all.
-    fn element_schema(&mut self, file: &Path, ty: &TsType) -> Value {
-        match self.ts_type_to_schema(file, ty) {
-            Value::Null if is_never(ty) => json!({ "not": {} }),
-            Value::Null => json!({}),
-            schema => schema,
-        }
+    /// The schema of `ty` where the document needs one: a property, an
+    /// element, a map value or a conjunct.
+    fn nested_schema(&mut self, file: &Path, ty: &TsType) -> Value {
+        wire_schema(self.ts_type_to_schema(file, ty))
     }
 
     /// The bindings an alias body is checked under: its own parameters bound
@@ -1736,38 +1746,6 @@ impl<'a> SchemaCtx<'a> {
         }
     }
 
-    /// Whether `ty` is an array of `never` (`never[]`, `Array<never>`),
-    /// directly or through an alias.
-    fn is_never_array(&self, file: &Path, ty: &TsType, depth: usize) -> bool {
-        const MAX_ALIAS_DEPTH: usize = 8;
-        match ty {
-            TsType::TsArrayType(a) => is_never(&a.elem_type),
-            TsType::TsParenthesizedType(p) => self.is_never_array(file, &p.type_ann, depth),
-            TsType::TsTypeOperator(op) if op.op == TsTypeOperatorOp::ReadOnly => {
-                self.is_never_array(file, &op.type_ann, depth)
-            }
-            TsType::TsTypeRef(r) if depth < MAX_ALIAS_DEPTH => {
-                let TsEntityName::Ident(id) = &r.type_name else {
-                    return false;
-                };
-                if matches!(id.sym.as_ref(), "Array" | "ReadonlyArray") {
-                    return r
-                        .type_params
-                        .as_ref()
-                        .and_then(|a| a.params.first())
-                        .is_some_and(|t| is_never(t));
-                }
-                match self.project.resolve(file, id.sym.as_ref()) {
-                    Some((decl_file, Symbol::TypeAlias(alias))) => {
-                        self.is_never_array(&decl_file, &alias.type_ann, depth + 1)
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
-        }
-    }
-
     /// The type TypeScript infers for an unannotated field from its
     /// initialiser, widened as for a mutable field (`a = 1` is a `number`).
     pub(crate) fn initializer_schema(&mut self, file: &Path, init: &Expr) -> Value {
@@ -1826,7 +1804,7 @@ impl<'a> SchemaCtx<'a> {
                         let mut schema = p
                             .type_ann
                             .as_ref()
-                            .map(|t| self.ts_type_to_schema(file, &t.type_ann))
+                            .map(|t| self.nested_schema(file, &t.type_ann))
                             .unwrap_or_else(|| json!({}));
                         if let Some(doc) = &doc {
                             attach_doc(&mut schema, doc);
@@ -2010,13 +1988,22 @@ impl<'a> SchemaCtx<'a> {
     }
 }
 
-/// Whether `ty` is `never`, possibly parenthesized.
-fn is_never(ty: &TsType) -> bool {
-    match ty {
-        TsType::TsKeywordType(k) => k.kind == TsKeywordTypeKind::TsNeverKeyword,
-        TsType::TsParenthesizedType(p) => is_never(&p.type_ann),
-        _ => false,
-    }
+/// `never`: a schema no value satisfies.
+fn never_schema() -> Value {
+    json!({ "not": {} })
+}
+
+pub(crate) fn is_never_schema(schema: &Value) -> bool {
+    *schema == never_schema()
+}
+
+/// `undefined` and `void` lower to a JSON `null` placeholder rather than a
+/// schema, so that a union drops them and a response or a body is left out.
+/// Where a schema has to be written all the same, they admit anything: an
+/// `undefined` property is never sent, and an `undefined` element is sent as
+/// `null`.
+pub(crate) fn wire_schema(schema: Value) -> Value {
+    if schema.is_null() { json!({}) } else { schema }
 }
 
 /// A numeric property key as JavaScript spells it once it becomes a string
@@ -2311,7 +2298,8 @@ fn keyword_schema(k: TsKeywordTypeKind) -> Value {
         TsBigIntKeyword => json!({ "type": "integer", "format": "int64" }),
         TsNullKeyword => json!({ "type": "null" }),
         TsAnyKeyword | TsUnknownKeyword | TsObjectKeyword => json!({}),
-        TsVoidKeyword | TsUndefinedKeyword | TsNeverKeyword => Value::Null,
+        TsVoidKeyword | TsUndefinedKeyword => Value::Null,
+        TsNeverKeyword => never_schema(),
         TsSymbolKeyword | TsIntrinsicKeyword => json!({}),
     }
 }
@@ -2340,7 +2328,10 @@ fn union_members(
     depth: usize,
 ) {
     const MAX_DEPTH: usize = 16;
-    // `void`/`undefined`/`never` lower to a JSON null and add no member.
+    // The `void`/`undefined` placeholder and `never` add no member.
+    if is_never_schema(schema) {
+        return;
+    }
     let Value::Object(map) = schema else {
         return;
     };
@@ -5393,6 +5384,54 @@ mod tests {
         ] {
             assert_eq!(js_number_key(n), key, "{n}");
         }
+    }
+
+    #[test]
+    fn never_undefined_and_void_emit_no_null_schema() {
+        let (schema, schemas) = lower_component(
+            "export type Missing = undefined;\n\
+             export type Nothing = never;\n\
+             export type NoContent = void;\n\
+             export type Identity<T> = T;",
+            "import { Missing, Nothing, NoContent, Identity } from './dto';\n\
+             export interface Holder {\n\
+               missing?: undefined; nothing?: never;\n\
+               aliasMissing?: Missing; aliasNever?: Nothing; aliasVoid?: NoContent;\n\
+               nevers: never[]; missings: Missing[]; voids: void[];\n\
+               pair: [string, undefined];\n\
+               openRest: [string, ...Missing[]]; closedRest: [string, ...Nothing[]];\n\
+               byKey: Record<string, never>; maybeByKey: Record<string, undefined>;\n\
+               identityVoid?: Identity<void>; identityNever?: Identity<never>;\n\
+               maybe: string | Missing; never: string | Nothing;\n\
+             }",
+            "Holder",
+        );
+        assert_eq!(schema, json!({"$ref": "#/components/schemas/Holder"}));
+        assert_eq!(schemas.keys().collect::<Vec<_>>(), ["Holder"]);
+        assert!(!serde_json::to_string(&schemas).unwrap().contains("null"));
+        let p = &schemas["Holder"]["properties"];
+        let never = json!({"not": {}});
+        for (key, expected) in [
+            ("missing", json!({})),
+            ("nothing", never.clone()),
+            ("aliasMissing", json!({})),
+            ("aliasNever", never.clone()),
+            ("aliasVoid", json!({})),
+            ("identityVoid", json!({})),
+            ("identityNever", never.clone()),
+            ("maybe", json!({"type": "string"})),
+            ("never", json!({"type": "string"})),
+        ] {
+            assert_eq!(p[key], expected, "{key}");
+        }
+        assert_eq!(p["nevers"]["items"], never);
+        assert_eq!(p["missings"]["items"], json!({}));
+        assert_eq!(p["voids"]["items"], json!({}));
+        assert_eq!(p["pair"]["prefixItems"], json!([{"type": "string"}, {}]));
+        assert_eq!(p["openRest"]["items"], json!({}));
+        assert_eq!(p["closedRest"]["items"], json!(false));
+        assert_eq!(p["byKey"]["additionalProperties"], never);
+        assert_eq!(p["maybeByKey"]["additionalProperties"], json!({}));
     }
 
     #[test]

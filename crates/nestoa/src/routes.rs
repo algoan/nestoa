@@ -22,7 +22,9 @@ use crate::interceptors::{
     Rewrite, interceptor_class_names, request_body_transform, response_override, rewrite_response,
 };
 use crate::jsdoc::JsDoc;
-use crate::schema::{ComponentSchemas, SchemaCtx, decorator_name, describe};
+use crate::schema::{
+    ComponentSchemas, SchemaCtx, decorator_name, describe, is_never_schema, wire_schema,
+};
 use crate::symbols::Project;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -670,7 +672,9 @@ impl<'a> Extractor<'a> {
                     };
                     let response = declared_return.and_then(|t| {
                         let schema = ctx.ts_type_to_schema(file, t);
-                        (!schema.is_null() && schema != json!({})).then_some(schema)
+                        // A handler returning `never` always throws: no body.
+                        (!schema.is_null() && schema != json!({}) && !is_never_schema(&schema))
+                            .then_some(schema)
                     });
                     untyped_return = declared_return.is_none()
                         && !sends_its_own_response(&m.function)
@@ -1257,7 +1261,7 @@ impl<'a> Extractor<'a> {
             pat_info
                 .ts_type
                 .as_ref()
-                .map(|t| ctx.ts_type_to_schema(file, t))
+                .map(|t| wire_schema(ctx.ts_type_to_schema(file, t)))
                 .unwrap_or_else(|| json!({}))
         });
         if let Some(default) = &pipes.default
@@ -4972,6 +4976,59 @@ mod tests {
             doc["paths"]["/books"]["get"]["responses"]["200"],
             json!({"description": "OK"})
         );
+    }
+
+    #[test]
+    fn a_void_alias_wrapped_in_an_interceptor_output_leaves_no_body() {
+        let doc = document(
+            "interceptor-wrapped-void-alias",
+            r#"
+            export class Book { title: string; }
+            type NoContent = void;
+            class MuteInterceptor implements NestInterceptor<unknown, Observable<NoContent>> {}
+            @Controller('books')
+            export class BooksController {
+                @Get() @UseInterceptors(MuteInterceptor) list(): Book { return null as any; }
+            }
+            "#,
+        );
+        assert_eq!(doc["components"]["schemas"].get("NoContent"), None);
+        assert_eq!(
+            doc["paths"]["/books"]["get"]["responses"]["200"],
+            json!({"description": "OK"})
+        );
+    }
+
+    #[test]
+    fn keyword_aliases_leave_no_body_and_no_component() {
+        let doc = document(
+            "keyword-aliases",
+            r#"
+            type Missing = undefined;
+            type Nothing = never;
+            @Controller('books')
+            export class BooksController {
+                @Get('missing') missing(): Promise<Missing> { return null as any; }
+                @Get('nothing') nothing(): Nothing { throw new Error(); }
+                @Post() create(@Body() body: Missing, @Query('q') q?: Missing): void {}
+            }
+            "#,
+        );
+        let schemas = doc["components"]["schemas"].as_object().unwrap();
+        assert!(!schemas.contains_key("Missing") && !schemas.contains_key("Nothing"));
+        for path in ["/books/missing", "/books/nothing"] {
+            assert_eq!(
+                doc["paths"][path]["get"]["responses"]["200"],
+                json!({"description": "OK"}),
+                "{path}"
+            );
+        }
+        let create = &doc["paths"]["/books"]["post"];
+        assert_eq!(
+            create["requestBody"]["content"]["application/json"]["schema"],
+            json!({})
+        );
+        assert_eq!(create["parameters"][0]["schema"], json!({}));
     }
 
     #[test]

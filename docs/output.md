@@ -205,6 +205,14 @@ way under 3.0:
 
 - **`undefined` / `void` members drop out of unions.** `T | undefined` lowers to
   plain `T`; optionality is carried by the object's `required` list.
+- **`never`, `undefined` and `void` are never a component.** An alias of one
+  (`type NoContent = void`) or a generic instantiated with one
+  (`Identity<void>`) lowers in place, as the keyword itself would. A response
+  of one of them, directly or wrapped (`Observable<NoContent>`), has no body.
+  Elsewhere `never` is `not: {}` (it drops out of unions too, and a
+  `...never[]` rest closes a tuple with `items: false`), and `undefined` /
+  `void` are unconstrained (`{}`): an `undefined` property is never sent, and
+  an `undefined` array element is sent as `null`.
 - **Unions are `anyOf`, not `oneOf`.** TypeScript unions may overlap
   (`Base | Child`, where every `Child` is also a `Base`), and `oneOf` rejects a
   value that matches more than one branch. Client generators may map `anyOf`
