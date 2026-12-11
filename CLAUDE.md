@@ -39,8 +39,10 @@ make bench BASELINE=<base binary>       # benchmark check, see docs/development.
 A change is done when all of the following hold. Report each result, including failures, in the PR.
 
 1. **`make ci` passes.** Run it before every push; it mirrors the checks the CI workflow runs.
-2. **Every behaviour change has a regression test.** Tests are inline `#[cfg(test)] mod tests`
-   blocks in the module that changed, built on a small in-memory or temporary TypeScript project.
+2. **Every behaviour change has a regression test.** Tests live in `<module>/tests.rs`, or in a
+   `<module>/tests/` folder with shared helpers in `tests/mod.rs` and one file per theme; a new
+   test goes in the theme file it belongs to (a module that is still one file keeps an inline
+   `#[cfg(test)] mod tests` block). Build it on a small in-memory or temporary TypeScript project.
    Assert on the emitted schema, route or warning (`diag::take_warnings`), not just "no panic".
    Reproduce a bug in a test first, and watch it fail before fixing it.
 3. **The binary is checked end to end.** Build the release binary and run it on a fixture project
@@ -50,7 +52,7 @@ A change is done when all of the following hold. Report each result, including f
    - determinism: two runs give byte-identical output.
 4. **The output is valid OpenAPI**, for 3.1.0 and for `--openapi-version 3.0.3` when the change
    touches schemas, e.g. with `npx @redocly/cli lint` or `openapi-spec-validator`. A construct that
-   is valid in only one of the two versions belongs in `dialect.rs`
+   is valid in only one of the two versions belongs in `dialect/mod.rs`
    (see [output conventions](docs/output.md#openapi-31-and-30)).
 5. **Real projects are diffed before and after.** Generate the documents of the real NestJS
    projects available to you with the base branch's binary and with yours, and explain every

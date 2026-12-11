@@ -17,9 +17,17 @@ NESTOA_BINARY=$PWD/target/release/nestoa node npm/nestoa/bin/nestoa.js . -o /tmp
 
 ## Tests
 
-Tests are inline `#[cfg(test)] mod tests` blocks in each module, not a separate
-`tests/` directory. Most build a small in-memory or temporary project and
-assert on the emitted schema or route.
+Tests sit next to the code they test, not in a crate-level `tests/` directory:
+
+- a module folder keeps them in `<module>/tests.rs`, or, when they are many, in
+  a `<module>/tests/` folder: shared helpers in `tests/mod.rs` and one file per
+  theme (`routes/tests/params.rs`, `schema/tests/generics.rs`, …). A new test
+  goes in the theme file it belongs to;
+- a module that is still one file (`diag.rs`, `discover.rs`, …) keeps an inline
+  `#[cfg(test)] mod tests` block.
+
+Most build a small in-memory or temporary project and assert on the emitted
+schema or route.
 
 Unit tests are only part of validating a change: see the
 [validation checklist in `CLAUDE.md`](../CLAUDE.md#validating-a-change) for the
@@ -94,18 +102,18 @@ The code is organised so that most changes touch one file. See
 
 | Change | File |
 | --- | --- |
-| A config option | `config.rs`, plus its page in [`options/`](options/README.md) |
-| A utility type or TypeScript type form | `schema.rs` |
-| A class-property decorator (class-validator, class-transformer, `@nestjs/swagger`) | `schema.rs` |
-| A JSDoc tag | `jsdoc.rs` |
-| An HTTP decorator, parameter kind or pipe | `routes.rs` |
+| A config option | `config/mod.rs`, or the `config/` file of its section (`asyncapi.rs`, `decorators.rs`, `errors.rs`), plus its page in [`options/`](options/README.md) |
+| A utility type or TypeScript type form | `schema/type_ref.rs` for utility types and named references, `schema/edit.rs` for property-set edits, `schema/lower.rs` for other type forms |
+| A class-property decorator (class-validator, class-transformer, `@nestjs/swagger`) | `schema/class.rs`, `schema/validators.rs` for class-validator constraints |
+| A JSDoc tag | `jsdoc/mod.rs` (`JsDoc` and `consume_tag`), plus `jsdoc/tags.rs` for a tag with a structured body |
+| An HTTP decorator, parameter kind or pipe | `routes/method.rs` and `routes/decorators.rs` for route decorators, `routes/params.rs` for parameter kinds, `routes/param_merge.rs` for pipes |
 | An expression form in paths or decorator arguments | `constval.rs` |
-| An interceptor transform or `unify` case | `interceptors.rs` |
-| An error-response source or status mapping | `errors.rs` (signals gathered in `routes.rs`) |
-| A module-resolution scheme (alias, package, namespace) | `symbols.rs`, plus `tsconfig.rs` for path aliases |
-| Global prefix or versioning | `globalprefix.rs` |
-| A 3.0.3 downgrade rule, or a draft-07 rewrite of AsyncAPI payloads | `dialect.rs` |
-| A message-event decorator, publisher match or payload inference | `events.rs` |
+| An interceptor transform or `unify` case | `interceptors/mod.rs` |
+| An error-response source or status mapping | `errors/mod.rs` (signals gathered in `routes/method.rs`) |
+| A module-resolution scheme (alias, package, namespace) | `symbols/` (`packages.rs`, `namespace.rs`, `project.rs`), plus `tsconfig/mod.rs` for path aliases |
+| Global prefix or versioning | `globalprefix/mod.rs`, `globalprefix/versioning.rs` for versioning |
+| A 3.0.3 downgrade rule, or a draft-07 rewrite of AsyncAPI payloads | `dialect/mod.rs` |
+| A message-event decorator, publisher match or payload inference | `events/consumers.rs`, `events/publishers.rs`, `events/infer.rs` |
 | The AsyncAPI document's layout | `asyncapi.rs` |
 
 ## Release
