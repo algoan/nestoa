@@ -313,7 +313,7 @@ impl<'a> Extractor<'a> {
             instantiating: Vec::new(),
             passthrough_types: &self.config.passthrough_types,
         };
-        Some(ctx.named_type_to_schema(&file, name))
+        Some(wire_schema(ctx.named_type_to_schema(&file, name)))
     }
 
     fn extract_class(
@@ -5269,6 +5269,17 @@ mod tests {
 
     fn error_ref(doc: &Value) -> &Value {
         &doc["paths"]["/books/{id}"]["get"]["responses"]["401"]["content"]["application/json"]["schema"]
+    }
+
+    #[test]
+    fn an_error_body_naming_a_void_alias_is_no_null_schema() {
+        let doc = error_body_document(
+            "error-body-void",
+            &[("no-body.ts", "export type NoBody = void;")],
+            json!("NoBody"),
+        );
+        assert_eq!(error_ref(&doc), &json!({}));
+        assert!(doc["components"]["schemas"].get("NoBody").is_none());
     }
 
     #[test]
