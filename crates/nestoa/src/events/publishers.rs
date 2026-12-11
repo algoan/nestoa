@@ -9,10 +9,11 @@ use swc_ecma_ast::{CallExpr, Callee, Class, ClassMember, Expr, Lit, MemberProp, 
 use swc_ecma_visit::VisitWith;
 
 use super::consumers::object_pattern;
+use super::infer::{defined_type_name, reads_any};
 use super::scope::{MemberScan, Scope};
 use super::{
     Action, Declared, EventExtractor, EventOperation, class_chain, class_fields, class_methods,
-    defined_type_name, keys_known, object_member, reads_any,
+    keys_known, object_member,
 };
 use crate::config::Publisher;
 use crate::routes::{prop_name_text, strip_suffix_ci};
