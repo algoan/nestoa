@@ -59,7 +59,7 @@ MAX_LINES ?= 500
 
 line-limit: ## Fail if a tracked .rs file is over MAX_LINES lines (default 500)
 	@# The "!" marker makes a wc failure (e.g. a deleted tracked file) fail awk too, without pipefail.
-	@{ git ls-files -z '*.rs' | xargs -0 wc -l || echo '!wc failed'; } | awk -v max=$(MAX_LINES) ' \
+	@{ git ls-files -z '*.rs' | xargs -0 wc -l -- || echo '!wc failed'; } | awk -v max=$(MAX_LINES) ' \
 		/^!/ { failed = 1; next } \
 		{ n = $$1; if (!sub(/^ *[0-9]+ /, "") || $$0 == "total") next; files++ } \
 		n > max { printf "%s: %d lines (limit %d)\n", $$0, n, max; over++ } \
