@@ -40,126 +40,28 @@ impl<'a> Extractor<'a> {
         class: &ClassCtx,
         out: &mut Vec<Route>,
     ) {
-        let (class_name, base_paths, tag) = (class.name, class.base_paths, class.tag);
+        let Some(decorators) = self.method_decorators(file, m) else {
+            return;
+        };
+        let handler = format!("{}.{}", class.name, prop_name_text(&m.key));
+        let Some(full_paths) = self.route_paths(file, m, class, &decorators, &handler) else {
+            return;
+        };
+        let MethodDecorators {
+            verb,
+            http_code,
+            redirect_code,
+            content_type,
+            sse,
+            ..
+        } = decorators;
+        let tag = class.tag;
         let class_interceptors = &class.interceptors;
         let (class_opted_out, class_has_roles, class_guarded) =
             (class.opted_out, class.has_roles, class.guarded);
-        // Decorators apply bottom-up, so with several verb decorators the
-        // topmost one is applied last and is the one NestJS registers.
-        let mut http: Option<(VerbDecorator, &Decorator)> = None;
         let mut deprecated = false;
-        let mut http_code: Option<u16> = None;
-        // `@Redirect(url, status)` answers with its own status, 302 by
-        // default, whatever `@HttpCode` says.
-        let mut redirect_code: Option<u16> = None;
-        let mut content_type: Option<String> = None;
-        for d in &m.function.decorators {
-            let name = decorator_name(d);
-            if let Some(verb) = VerbDecorator::from_name(&name) {
-                if http.is_none() {
-                    http = Some((verb, d));
-                }
-                continue;
-            }
-            match name.as_str() {
-                "HttpCode" => http_code = first_arg(d).and_then(|e| self.status_value(file, e)),
-                // Decorators apply bottom-up: the topmost redirect is sent.
-                "Redirect" if redirect_code.is_none() => {
-                    redirect_code = Some(
-                        nth_arg(d, 1)
-                            .and_then(|e| self.status_value(file, e))
-                            .unwrap_or(302),
-                    );
-                }
-                "Header" => {
-                    let arg = |i| {
-                        nth_arg(d, i).and_then(|e| crate::constval::string(self.project, file, e))
-                    };
-                    // Headers are set bottom-up, so the topmost one is sent.
-                    if content_type.is_none()
-                        && arg(0).is_some_and(|h| h.eq_ignore_ascii_case("Content-Type"))
-                    {
-                        content_type = arg(1);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let Some((verb, verb_decorator)) = http else {
-            return;
-        };
-        let handler = format!("{class_name}.{}", prop_name_text(&m.key));
-        let Some(sub_paths) = self.decorator_paths(file, verb_decorator, &handler) else {
-            return;
-        };
         let mut interceptor_names = class_interceptors.clone();
         interceptor_names.extend(collect_interceptors(&m.function.decorators));
-        // A controller and/or a route may declare multiple paths; the
-        // effective routes are the cross product. A route with no path
-        // argument contributes a single `None` sub-path.
-        let sub_opts: Vec<Option<&str>> = if sub_paths.is_empty() {
-            vec![None]
-        } else {
-            sub_paths.iter().map(|s| Some(s.as_str())).collect()
-        };
-        // With URI versioning, each version the handler answers adds a
-        // segment after the global prefix (`/api/v2/items`).
-        let segments: Vec<String> = match &self.bootstrap.versioning {
-            Some(versioning) => {
-                let declared = m
-                    .function
-                    .decorators
-                    .iter()
-                    .find(|d| decorator_name(d) == "Version");
-                // An explicit `@Version` overrides the controller's and the
-                // default, so one that can't be read leaves the routes out.
-                let own = match declared {
-                    Some(d) => match first_arg(d).and_then(|e| versions(self.project, file, e)) {
-                        Some(v) => Some(v),
-                        None => {
-                            crate::diag::warn(format!(
-                                "{handler}: cannot evaluate its @Version; its routes are left out"
-                            ));
-                            return;
-                        }
-                    },
-                    None => None,
-                };
-                own.or_else(|| class.versions.clone())
-                    .unwrap_or_else(|| versioning.default_versions.clone())
-                    .iter()
-                    .map(|v| versioning.segment(v))
-                    .collect()
-            }
-            None => vec![String::new()],
-        };
-        let mut full_paths: Vec<(HttpMethod, ConcretePath)> = Vec::new();
-        for &method in verb.methods() {
-            for segment in &segments {
-                for base in base_paths {
-                    for sub in &sub_opts {
-                        let route = join_paths(None, base, *sub);
-                        let prefix = self
-                            .config
-                            .base_path
-                            .as_deref()
-                            .filter(|_| !self.bootstrap.excludes(method.as_lower(), &route))
-                            .unwrap_or_default();
-                        let lead = format!(
-                            "{}{}",
-                            normalize_segment(prefix),
-                            normalize_segment(segment)
-                        );
-                        for path in concrete_paths(&join_paths(Some(&lead), base, *sub)) {
-                            let entry = (method, path);
-                            if !full_paths.contains(&entry) {
-                                full_paths.push(entry);
-                            }
-                        }
-                    }
-                }
-            }
-        }
 
         // JSDoc on the method
         let mut method_doc = JsDoc::default();
@@ -237,12 +139,6 @@ impl<'a> Extractor<'a> {
         // pagination); when it does, the rewritten schema replaces the
         // declared return type — and we skip lowering the declared type at
         // all so its now-unreferenced components don't leak into the doc.
-        // `@Sse` marks an event stream even under another verb decorator.
-        let sse = m
-            .function
-            .decorators
-            .iter()
-            .any(|d| decorator_name(d) == "Sse");
         let declared_return = m.function.return_type.as_ref().map(|r| &*r.type_ann);
         // A handler returning a value its signature doesn't type.
         let mut untyped_return = false;
@@ -452,4 +348,172 @@ impl<'a> Extractor<'a> {
             ));
         }
     }
+
+    /// What the handler's own decorators say about its route and success
+    /// response, or `None` when it has no verb decorator.
+    fn method_decorators<'m>(
+        &self,
+        file: &Path,
+        m: &'m swc_ecma_ast::ClassMethod,
+    ) -> Option<MethodDecorators<'m>> {
+        // Decorators apply bottom-up, so with several verb decorators the
+        // topmost one is applied last and is the one NestJS registers.
+        let mut http: Option<(VerbDecorator, &Decorator)> = None;
+        let mut http_code: Option<u16> = None;
+        // `@Redirect(url, status)` answers with its own status, 302 by
+        // default, whatever `@HttpCode` says.
+        let mut redirect_code: Option<u16> = None;
+        let mut content_type: Option<String> = None;
+        for d in &m.function.decorators {
+            let name = decorator_name(d);
+            if let Some(verb) = VerbDecorator::from_name(&name) {
+                if http.is_none() {
+                    http = Some((verb, d));
+                }
+                continue;
+            }
+            match name.as_str() {
+                "HttpCode" => http_code = first_arg(d).and_then(|e| self.status_value(file, e)),
+                // Decorators apply bottom-up: the topmost redirect is sent.
+                "Redirect" if redirect_code.is_none() => {
+                    redirect_code = Some(
+                        nth_arg(d, 1)
+                            .and_then(|e| self.status_value(file, e))
+                            .unwrap_or(302),
+                    );
+                }
+                "Header" => {
+                    let arg = |i| {
+                        nth_arg(d, i).and_then(|e| crate::constval::string(self.project, file, e))
+                    };
+                    // Headers are set bottom-up, so the topmost one is sent.
+                    if content_type.is_none()
+                        && arg(0).is_some_and(|h| h.eq_ignore_ascii_case("Content-Type"))
+                    {
+                        content_type = arg(1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (verb, verb_decorator) = http?;
+        // `@Sse` marks an event stream even under another verb decorator.
+        let sse = m
+            .function
+            .decorators
+            .iter()
+            .any(|d| decorator_name(d) == "Sse");
+        Some(MethodDecorators {
+            verb,
+            verb_decorator,
+            http_code,
+            redirect_code,
+            content_type,
+            sse,
+        })
+    }
+
+    /// The method and concrete path of every route of the handler, or `None`
+    /// when its paths or its `@Version` can't be read.
+    fn route_paths(
+        &self,
+        file: &Path,
+        m: &swc_ecma_ast::ClassMethod,
+        class: &ClassCtx,
+        decorators: &MethodDecorators,
+        handler: &str,
+    ) -> Option<Vec<(HttpMethod, ConcretePath)>> {
+        let sub_paths = self.decorator_paths(file, decorators.verb_decorator, handler)?;
+        // A controller and/or a route may declare multiple paths; the
+        // effective routes are the cross product. A route with no path
+        // argument contributes a single `None` sub-path.
+        let sub_opts: Vec<Option<&str>> = if sub_paths.is_empty() {
+            vec![None]
+        } else {
+            sub_paths.iter().map(|s| Some(s.as_str())).collect()
+        };
+        let segments = self.version_segments(file, m, class, handler)?;
+        let mut full_paths: Vec<(HttpMethod, ConcretePath)> = Vec::new();
+        for &method in decorators.verb.methods() {
+            for segment in &segments {
+                for base in class.base_paths {
+                    for sub in &sub_opts {
+                        let route = join_paths(None, base, *sub);
+                        let prefix = self
+                            .config
+                            .base_path
+                            .as_deref()
+                            .filter(|_| !self.bootstrap.excludes(method.as_lower(), &route))
+                            .unwrap_or_default();
+                        let lead = format!(
+                            "{}{}",
+                            normalize_segment(prefix),
+                            normalize_segment(segment)
+                        );
+                        for path in concrete_paths(&join_paths(Some(&lead), base, *sub)) {
+                            let entry = (method, path);
+                            if !full_paths.contains(&entry) {
+                                full_paths.push(entry);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(full_paths)
+    }
+
+    /// With URI versioning, each version the handler answers adds a
+    /// segment after the global prefix (`/api/v2/items`). `None` when its
+    /// `@Version` can't be read.
+    fn version_segments(
+        &self,
+        file: &Path,
+        m: &swc_ecma_ast::ClassMethod,
+        class: &ClassCtx,
+        handler: &str,
+    ) -> Option<Vec<String>> {
+        let segments = match &self.bootstrap.versioning {
+            Some(versioning) => {
+                let declared = m
+                    .function
+                    .decorators
+                    .iter()
+                    .find(|d| decorator_name(d) == "Version");
+                // An explicit `@Version` overrides the controller's and the
+                // default, so one that can't be read leaves the routes out.
+                let own = match declared {
+                    Some(d) => match first_arg(d).and_then(|e| versions(self.project, file, e)) {
+                        Some(v) => Some(v),
+                        None => {
+                            crate::diag::warn(format!(
+                                "{handler}: cannot evaluate its @Version; its routes are left out"
+                            ));
+                            return None;
+                        }
+                    },
+                    None => None,
+                };
+                own.or_else(|| class.versions.clone())
+                    .unwrap_or_else(|| versioning.default_versions.clone())
+                    .iter()
+                    .map(|v| versioning.segment(v))
+                    .collect()
+            }
+            None => vec![String::new()],
+        };
+        Some(segments)
+    }
+}
+
+/// What a handler's own decorators say about its route and success response.
+struct MethodDecorators<'m> {
+    verb: VerbDecorator,
+    /// The verb decorator NestJS registers, which declares the sub-paths.
+    verb_decorator: &'m Decorator,
+    http_code: Option<u16>,
+    redirect_code: Option<u16>,
+    /// From `@Header('Content-Type', ...)`.
+    content_type: Option<String>,
+    sse: bool,
 }
