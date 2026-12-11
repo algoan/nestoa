@@ -27,6 +27,8 @@ pub struct ComponentSchemas {
     /// `undefined` or `never`, with their schema: a chain of such aliases
     /// referring to each other more than once is lowered once per alias.
     inlined: HashMap<(std::path::PathBuf, String), Value>,
+    /// The same for the instantiations lowered in place (`Identity<void>`).
+    inlined_instances: HashMap<InstantiationKey, Value>,
     /// The component names something referred back to while they were
     /// lowered, which have to be registered whatever their schema.
     referred_back: HashSet<String>,
@@ -966,6 +968,9 @@ impl<'a> SchemaCtx<'a> {
             let hint = name.clone();
             return Some(self.lower_instance(decl_file, sym, key, hint, new_env, &closed));
         }
+        if let Some(schema) = self.components.inlined_instances.get(&key) {
+            return Some(schema.clone());
+        }
         // Already lowered as a component — by an earlier route, or an earlier
         // field of this one — so reuse it rather than lowering a duplicate
         // under a fresh name.
@@ -1085,18 +1090,21 @@ impl<'a> SchemaCtx<'a> {
         // every level of the recursion share one component, and recording the
         // instantiation makes a later route binding the same arguments reuse it.
         let (_, _, name) = self.instantiating.pop().expect("instantiation in flight");
+        // A `void` or `never` instantiation (`Identity<void>`) is not named,
+        // as for an alias of the keyword.
+        let in_place = schema.is_null() || is_never_schema(&schema);
         match name {
-            // A `void` or `never` instantiation (`Identity<void>`) is not named,
-            // as for an alias of the keyword.
-            Some(name)
-                if (schema.is_null() || is_never_schema(&schema))
-                    && !self.components.recursive.contains(&name) =>
-            {
+            Some(name) if in_place && !self.components.recursive.contains(&name) => {
                 self.components.allocated.remove(&name);
+                self.components
+                    .inlined_instances
+                    .insert(key, schema.clone());
                 schema
             }
             Some(name) => {
-                self.components.schemas.insert(name.clone(), schema);
+                self.components
+                    .schemas
+                    .insert(name.clone(), wire_schema(schema));
                 for alias in closed.iter().skip(1) {
                     self.components
                         .schemas
@@ -1105,7 +1113,14 @@ impl<'a> SchemaCtx<'a> {
                 self.components.instantiated.insert(key, name.clone());
                 ref_value(&name)
             }
-            None => schema,
+            None => {
+                if in_place {
+                    self.components
+                        .inlined_instances
+                        .insert(key, schema.clone());
+                }
+                schema
+            }
         }
     }
 
@@ -5459,6 +5474,34 @@ mod tests {
         let (_, schemas) = lower_component(&chain, &chain, "Holder");
         assert_eq!(schemas.keys().collect::<Vec<_>>(), ["Holder"]);
         assert_eq!(schemas["Holder"]["properties"]["a"], json!({}));
+    }
+
+    #[test]
+    fn a_chain_of_keyword_instances_lowers_each_instance_once() {
+        let chain: String = (1..=40)
+            .map(|i| format!("export type A{i}<T> = A{p}<T> | A{p}<T>;\n", p = i - 1))
+            .chain(["export type A0<T> = Extract<T, number>;\n\
+                     export class Holder { never?: A40<string>; }"
+                .to_string()])
+            .collect();
+        let (_, schemas) = lower_component(&chain, &chain, "Holder");
+        assert_eq!(schemas.keys().collect::<Vec<_>>(), ["Holder"]);
+        assert_eq!(schemas["Holder"]["properties"]["never"], json!({"not": {}}));
+    }
+
+    #[test]
+    fn a_keyword_instance_referred_back_to_is_no_null_component() {
+        let (_, schemas) = lower_component(
+            "export type Missing<T> = Extract<Box<T>, string> | undefined;\n\
+             export interface Box<T> { value?: Missing<T>; }",
+            "import { Missing } from './dto';\n\
+             export interface Holder { missing?: Missing<string>; }",
+            "Holder",
+        );
+        assert!(
+            !serde_json::to_string(&schemas).unwrap().contains("null"),
+            "{schemas:?}"
+        );
     }
 
     #[test]
