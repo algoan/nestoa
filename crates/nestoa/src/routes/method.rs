@@ -3,28 +3,25 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::{Value, json};
 use swc_ecma_ast::Decorator;
 
 use crate::config::AuthScope;
 use crate::errors;
 use crate::globalprefix::versions;
-use crate::interceptors::{Rewrite, response_override, rewrite_response};
 use crate::jsdoc::JsDoc;
-use crate::schema::{SchemaCtx, decorator_name, is_never_schema};
+use crate::schema::decorator_name;
 
 use super::decorators::{
     collect_interceptors, first_arg, has_any_decorator, has_use_guards, nth_arg, param_pipe_names,
 };
 use super::document::bodiless;
-use super::handler_body::{returns_a_value, scanned_throw_statuses, sends_its_own_response};
+use super::handler_body::scanned_throw_statuses;
 use super::paths::{
-    ConcretePath, concrete_paths, join_paths, normalize_segment, params_for_path,
-    path_matches_suffix, prop_name_text, with_patterns,
+    ConcretePath, concrete_paths, join_paths, normalize_segment, params_for_path, prop_name_text,
+    with_patterns,
 };
 use super::request::HandlerRequest;
-use super::uploads::is_streamable_file;
-use super::{AuthRequirement, ClassCtx, Extractor, HttpMethod, JSON, Route, VerbDecorator};
+use super::{AuthRequirement, ClassCtx, Extractor, HttpMethod, Route, VerbDecorator};
 
 impl<'a> Extractor<'a> {
     /// The routes of one handler method of a controller, declared in `file`
@@ -47,7 +44,6 @@ impl<'a> Extractor<'a> {
             verb,
             http_code,
             redirect_code,
-            content_type,
             sse,
             ..
         } = decorators;
@@ -80,99 +76,7 @@ impl<'a> Extractor<'a> {
             reads_authorization,
         } = self.handler_request(file, m, class, &method_doc, &interceptor_names);
 
-        // Response type. An interceptor may reshape the wire response (e.g.
-        // pagination); when it does, the rewritten schema replaces the
-        // declared return type — and we skip lowering the declared type at
-        // all so its now-unreferenced components don't leak into the doc.
-        let declared_return = m.function.return_type.as_ref().map(|r| &*r.type_ann);
-        // A handler returning a value its signature doesn't type.
-        let mut untyped_return = false;
-        let (response_value, response_media_type) = if redirect_code.is_some() {
-            (None, JSON.to_string())
-        } else if sse {
-            (
-                Some(json!({ "type": "string" })),
-                "text/event-stream".to_string(),
-            )
-        } else {
-            let project = self.project;
-            let rewritten = if interceptor_names.is_empty() {
-                None
-            } else {
-                rewrite_response(
-                    self.project,
-                    self.config,
-                    file,
-                    declared_return,
-                    &interceptor_names,
-                    self.components,
-                    |f, t| is_streamable_file(project, f, t),
-                )
-            };
-            let binary = || {
-                (
-                    Some(json!({ "type": "string", "format": "binary" })),
-                    content_type
-                        .clone()
-                        .unwrap_or_else(|| "application/octet-stream".to_string()),
-                )
-            };
-            let json_type = || content_type.clone().unwrap_or_else(|| JSON.to_string());
-            match rewritten {
-                Some(Rewrite::Schema(schema)) => (Some(schema), json_type()),
-                Some(Rewrite::File) => binary(),
-                Some(Rewrite::Empty) => (None, json_type()),
-                None if declared_return.is_some_and(|t| is_streamable_file(project, file, t)) => {
-                    binary()
-                }
-                None => {
-                    let mut ctx = SchemaCtx {
-                        project: self.project,
-                        components: self.components,
-                        type_env: None,
-                        inline_generics: false,
-                        current_owner: None,
-                        instantiating: Vec::new(),
-                        passthrough_types: &self.config.passthrough_types,
-                    };
-                    let response = declared_return.and_then(|t| {
-                        let schema = ctx.ts_type_to_schema(file, t);
-                        // A handler returning `never` always throws: no body.
-                        (!schema.is_null() && schema != json!({}) && !is_never_schema(&schema))
-                            .then_some(schema)
-                    });
-                    untyped_return = declared_return.is_none()
-                        && !sends_its_own_response(&m.function)
-                        && returns_a_value(&m.function);
-                    (response, json_type())
-                }
-            }
-        };
-
-        // `@route-mapping` lets one method serving several paths return a
-        // distinct schema per path, keyed by a trailing path suffix. Resolve
-        // each mapped type once (resolution registers components), then match
-        // it against each concrete path below.
-        let route_mapping: Vec<(String, Value)> = if method_doc.route_mapping.is_empty() {
-            Vec::new()
-        } else {
-            let mut ctx = SchemaCtx {
-                project: self.project,
-                components: self.components,
-                type_env: None,
-                inline_generics: false,
-                current_owner: None,
-                instantiating: Vec::new(),
-                passthrough_types: &self.config.passthrough_types,
-            };
-            method_doc
-                .route_mapping
-                .iter()
-                .map(|(suffix, type_name)| {
-                    (suffix.clone(), ctx.named_type_to_schema(file, type_name))
-                })
-                .collect()
-        };
+        let response = self.handler_response(file, m, &decorators, &interceptor_names, &method_doc);
 
         // Nest writes an event stream's head with 200, whatever `@HttpCode` says.
         let status_code = redirect_code
@@ -226,7 +130,7 @@ impl<'a> Extractor<'a> {
             parameters: params,
             request_body,
             response: None,
-            response_media_type,
+            response_media_type: response.media_type.clone(),
             status_code,
             redirect: redirect_code.is_some(),
             security,
@@ -240,25 +144,10 @@ impl<'a> Extractor<'a> {
         for (method, concrete) in &full_paths {
             let method = *method;
             let full_path = concrete.path.clone();
-            // A `@route-mapping` match is the most specific author intent, so
-            // it wins over an interceptor override or the declared return type.
-            let overridden = route_mapping
-                .iter()
-                .find(|(suffix, _)| path_matches_suffix(&full_path, suffix))
-                .map(|(_, schema)| schema.clone())
-                .or_else(|| response_override(self.config, &interceptor_names, &full_path));
-            // An overriding schema is a JSON payload, not the file or stream.
-            let response_media_type = match &overridden {
-                Some(_) => content_type.clone().unwrap_or_else(|| JSON.to_string()),
-                None => template.response_media_type.clone(),
-            };
-            // `void`, `undefined` or `never`, whichever source gave it: no body.
-            let response = overridden
-                .or_else(|| response_value.clone())
-                .filter(|s| !s.is_null() && !is_never_schema(s))
-                .filter(|_| !template.redirect);
-            undocumented_body |= untyped_return
-                && response.is_none()
+            let (response_body, response_media_type) =
+                response.for_path(self.config, &interceptor_names, &decorators, &full_path);
+            undocumented_body |= response.untyped_return
+                && response_body.is_none()
                 && method != HttpMethod::Head
                 && !bodiless(status_code);
             let signals = errors::RouteSignals {
@@ -280,7 +169,7 @@ impl<'a> Extractor<'a> {
                     &concrete.patterns,
                 ),
                 path: full_path,
-                response,
+                response: response_body,
                 response_media_type,
                 errors: route_errors,
                 ..template.clone()
@@ -452,13 +341,13 @@ impl<'a> Extractor<'a> {
 }
 
 /// What a handler's own decorators say about its route and success response.
-struct MethodDecorators<'m> {
+pub(super) struct MethodDecorators<'m> {
     verb: VerbDecorator,
     /// The verb decorator NestJS registers, which declares the sub-paths.
     verb_decorator: &'m Decorator,
     http_code: Option<u16>,
-    redirect_code: Option<u16>,
+    pub(super) redirect_code: Option<u16>,
     /// From `@Header('Content-Type', ...)`.
-    content_type: Option<String>,
-    sse: bool,
+    pub(super) content_type: Option<String>,
+    pub(super) sse: bool,
 }

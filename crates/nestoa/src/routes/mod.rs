@@ -17,6 +17,7 @@ mod param_merge;
 mod params;
 mod paths;
 mod request;
+mod responses;
 mod uploads;
 
 use decorators::{collect_interceptors, has_any_decorator, has_use_guards};
