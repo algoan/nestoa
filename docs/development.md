@@ -43,13 +43,19 @@ The `Makefile` mirrors `.github/workflows/ci.yml`, so CI can be reproduced
 locally. `make help` lists every target.
 
 ```sh
-make ci          # what CI runs: fmt check + clippy -D warnings + tests + npm tests + release build + npm smoke test
+make ci          # what CI runs: fmt check + clippy -D warnings + line limit + tests + npm tests + release build + npm smoke test
 make test        # cargo test --workspace --locked
 make build       # cargo build --release --workspace --locked
-make lint        # fmt check + clippy
+make lint        # fmt check + clippy + line limit
+make line-limit  # fail if a tracked .rs file is over 500 lines (MAX_LINES=<n> to change it)
 make fmt-fix     # apply formatting
 make bench       # check against the benchmark, see below
 ```
+
+Every tracked `.rs` file stays at most 500 lines, as counted by `wc -l`; clippy's
+`too_many_lines` only limits functions. `make line-limit` lists each file over the limit
+as `path: N lines (limit 500)` and fails; it runs in `make lint` and in the CI's lint job.
+Split a module into a folder of sibling files before it grows past the limit.
 
 ## Benchmark
 
