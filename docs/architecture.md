@@ -150,7 +150,7 @@ lowers TypeScript types to JSON Schema. This is the largest module and where mos
 
 ### `jsdoc/`
 
-- `mod.rs`: `DocComments` and the parsed `JsDoc`.
+- `mod.rs`: `DocComments`, and the parsed `JsDoc` with `consume_tag`, which reads each tag.
 - `tags.rs`: tag lines and the bodies of `@param`, `@route-mapping` and `@throws`.
 - `text.rs`: code fences, comment gutters, links and `@example` values.
 

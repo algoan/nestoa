@@ -99,7 +99,7 @@ The code is organised so that most changes touch one file. See
 | A config option | `config/mod.rs`, or the `config/` file of its section (`asyncapi.rs`, `decorators.rs`, `errors.rs`), plus its page in [`options/`](options/README.md) |
 | A utility type or TypeScript type form | `schema/type_ref.rs` for utility types and named references, `schema/edit.rs` for property-set edits, `schema/lower.rs` for other type forms |
 | A class-property decorator (class-validator, class-transformer, `@nestjs/swagger`) | `schema/class.rs`, `schema/validators.rs` for class-validator constraints |
-| A JSDoc tag | `jsdoc/tags.rs`, plus its field in `jsdoc/mod.rs` |
+| A JSDoc tag | `jsdoc/mod.rs` (`JsDoc` and `consume_tag`), plus `jsdoc/tags.rs` for a tag with a structured body |
 | An HTTP decorator, parameter kind or pipe | `routes/method.rs` and `routes/decorators.rs` for route decorators, `routes/params.rs` for parameter kinds, `routes/param_merge.rs` for pipes |
 | An expression form in paths or decorator arguments | `constval.rs` |
 | An interceptor transform or `unify` case | `interceptors/mod.rs` |
