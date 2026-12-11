@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 use swc_ecma_ast::{Class, ClassMember, Expr, Function, Pat, Prop, PropOrSpread, TsType};
 
 use super::infer::entity_last;
-use super::{Action, EventExtractor, EventOperation, key_text, project_class};
+use super::object::key_text;
+use super::{Action, EventExtractor, EventOperation, project_class};
 use crate::routes::{first_arg, prop_name_text, strip_suffix_ci};
 use crate::schema::{decorator_name, wire_schema};
 use crate::symbols::Project;

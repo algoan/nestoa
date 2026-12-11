@@ -10,10 +10,10 @@ use swc_ecma_visit::VisitWith;
 
 use super::consumers::object_pattern;
 use super::infer::{defined_type_name, reads_any};
+use super::object::{keys_known, object_member};
 use super::scope::{MemberScan, Scope};
 use super::{
     Action, Declared, EventExtractor, EventOperation, class_chain, class_fields, class_methods,
-    keys_known, object_member,
 };
 use crate::config::Publisher;
 use crate::routes::{prop_name_text, strip_suffix_ci};
