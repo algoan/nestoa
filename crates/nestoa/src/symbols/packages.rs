@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::tsconfig::best_match;
 
-use super::{existing, typescript_file, with_suffix};
+use super::resolver::{existing, typescript_file, with_suffix};
 
 /// Split a bare module specifier into `(package_name, subpath)`.
 /// `"@acme/shared-dto/books"` -> `("@acme/shared-dto", "books")`.
