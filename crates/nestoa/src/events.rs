@@ -16,7 +16,7 @@ use swc_ecma_visit::{Visit, VisitWith};
 
 use crate::config::{AsyncApi, Config, Publisher};
 use crate::routes::{first_arg, module_classes, prop_name_text, strip_suffix_ci};
-use crate::schema::{ComponentSchemas, SchemaCtx, decorator_name};
+use crate::schema::{ComponentSchemas, SchemaCtx, decorator_name, wire_schema};
 use crate::symbols::{Project, Symbol};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -216,7 +216,7 @@ impl<'a> EventExtractor<'a> {
                     {
                         required.push(required_key);
                     }
-                    let schema = self.param_schema(file, &p.pat, false);
+                    let schema = wire_schema(self.param_schema(file, &p.pat, false));
                     properties.insert(key, schema);
                 }
                 None => whole = Some(self.param_schema(file, &p.pat, true)),
@@ -1651,6 +1651,22 @@ mod tests {
               @EventPattern('book') on(@Payload('id') a: string, @Payload('id') b: string) {}\n\
             }";
         let (events, _) = extract("twice", &[("a.ts", controller)], AsyncApi::default());
+        assert_eq!(events[0].payload["required"], json!(["id"]));
+    }
+
+    #[test]
+    fn an_undefined_payload_key_is_no_null_property() {
+        let controller = "type Missing = void;\n\
+            @Controller()\n\
+            export class Listener {\n\
+              @EventPattern('book') on(@Payload('id') id: string, @Payload('gone') gone: Missing) {}\n\
+            }";
+        let (events, _) = extract(
+            "undefined-key",
+            &[("a.ts", controller)],
+            AsyncApi::default(),
+        );
+        assert_eq!(events[0].payload["properties"]["gone"], json!({}));
         assert_eq!(events[0].payload["required"], json!(["id"]));
     }
 
