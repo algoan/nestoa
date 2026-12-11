@@ -40,83 +40,18 @@ impl<'a> Extractor<'a> {
         let Some(full_paths) = self.route_paths(file, m, class, &decorators, &handler) else {
             return;
         };
-        let MethodDecorators {
-            verb,
-            http_code,
-            redirect_code,
-            sse,
-            ..
-        } = decorators;
-        let tag = class.tag;
-        let class_interceptors = &class.interceptors;
-        let (class_opted_out, class_has_roles, class_guarded) =
-            (class.opted_out, class.has_roles, class.guarded);
-        let mut deprecated = false;
-        let mut interceptor_names = class_interceptors.clone();
+        let mut interceptor_names = class.interceptors.clone();
         interceptor_names.extend(collect_interceptors(&m.function.decorators));
-
-        // JSDoc on the method
-        let mut method_doc = JsDoc::default();
-        if let Some(doc) = self
+        let method_doc = self
             .project
             .files
             .get(file)
             .and_then(|f| f.docs.jsdoc(m.span.lo))
-        {
-            method_doc = doc;
-        }
-        if method_doc.deprecated {
-            deprecated = true;
-        }
-
-        let HandlerRequest {
-            params,
-            body: request_body,
-            has_body,
-            reads_authorization,
-        } = self.handler_request(file, m, class, &method_doc, &interceptor_names);
-
+            .unwrap_or_default();
+        let request = self.handler_request(file, m, class, &method_doc, &interceptor_names);
         let response = self.handler_response(file, m, &decorators, &interceptor_names, &method_doc);
-
-        // Nest writes an event stream's head with 200, whatever `@HttpCode` says.
-        let status_code = redirect_code
-            .or(sse.then_some(200))
-            .or(http_code)
-            .unwrap_or(verb.default_status());
-
-        // Error-response signals for this method (path-independent parts).
-        // The auth opt-out and role decorators apply if present on either the
-        // method or its controller; `auth_active` follows the configured
-        // scope. Pipe names come from every parameter's decorators.
-        let er = &self.config.error_responses;
-        let opted_out =
-            class_opted_out || has_any_decorator(&m.function.decorators, &er.auth_opt_out);
-        let has_roles =
-            class_has_roles || has_any_decorator(&m.function.decorators, &er.role_decorators);
-        let auth_active = match er.auth {
-            AuthScope::Global => true,
-            AuthScope::PerController => {
-                class_guarded || has_use_guards(&m.function.decorators, &er.auth_guards)
-            }
-            AuthScope::None => false,
-        };
-        let security = match reads_authorization {
-            _ if auth_active && !opted_out => AuthRequirement::Required,
-            Some(true) => AuthRequirement::Required,
-            Some(false) => AuthRequirement::Optional,
-            None => AuthRequirement::None,
-        };
-        let pipe_names: Vec<String> = m
-            .function
-            .params
-            .iter()
-            .flat_map(param_pipe_names)
-            .collect();
-        let scanned_throws: Vec<u16> = if er.scan_throws {
-            scanned_throw_statuses(&m.function)
-        } else {
-            Vec::new()
-        };
+        let status_code = decorators.status_code();
+        let signals = self.method_signals(m, class, &request, &method_doc);
 
         // Per-path response is filled in below: an interceptor may override
         // it for only some of the route's sibling paths (e.g. a signing
@@ -126,17 +61,17 @@ impl<'a> Extractor<'a> {
             path: String::new(),
             summary: method_doc.summary.clone(),
             description: method_doc.description.clone(),
-            deprecated,
-            parameters: params,
-            request_body,
+            deprecated: method_doc.deprecated,
+            parameters: request.params,
+            request_body: request.body,
             response: None,
             response_media_type: response.media_type.clone(),
             status_code,
-            redirect: redirect_code.is_some(),
-            security,
-            tags: vec![tag.to_string()],
+            redirect: decorators.redirect_code.is_some(),
+            security: signals.security,
+            tags: vec![class.tag.to_string()],
             errors: BTreeMap::new(),
-            catch_all: matches!(verb, VerbDecorator::All),
+            catch_all: matches!(decorators.verb, VerbDecorator::All),
             handler,
             file: file.to_path_buf(),
         };
@@ -150,18 +85,10 @@ impl<'a> Extractor<'a> {
                 && response_body.is_none()
                 && method != HttpMethod::Head
                 && !bodiless(status_code);
-            let signals = errors::RouteSignals {
-                auth_active,
-                auth_opted_out: opted_out,
-                has_roles,
-                has_body,
-                pipes: &pipe_names,
-                throws: &method_doc.throws,
-                scanned_throws: &scanned_throws,
-                method: method.as_lower(),
-                path: &full_path,
-            };
-            let route_errors = errors::compute(&signals, er);
+            let route_errors = errors::compute(
+                &signals.for_path(method, &full_path),
+                &self.config.error_responses,
+            );
             out.push(Route {
                 method,
                 parameters: with_patterns(
@@ -338,6 +265,59 @@ impl<'a> Extractor<'a> {
         };
         Some(segments)
     }
+
+    /// The path-independent signals of the handler's error responses, and
+    /// its security requirement.
+    fn method_signals<'d>(
+        &self,
+        m: &swc_ecma_ast::ClassMethod,
+        class: &ClassCtx,
+        request: &HandlerRequest,
+        method_doc: &'d JsDoc,
+    ) -> MethodSignals<'d> {
+        // The auth opt-out and role decorators apply if present on either the
+        // method or its controller; `auth_active` follows the configured
+        // scope. Pipe names come from every parameter's decorators.
+        let er = &self.config.error_responses;
+        let opted_out =
+            class.opted_out || has_any_decorator(&m.function.decorators, &er.auth_opt_out);
+        let has_roles =
+            class.has_roles || has_any_decorator(&m.function.decorators, &er.role_decorators);
+        let auth_active = match er.auth {
+            AuthScope::Global => true,
+            AuthScope::PerController => {
+                class.guarded || has_use_guards(&m.function.decorators, &er.auth_guards)
+            }
+            AuthScope::None => false,
+        };
+        let security = match request.reads_authorization {
+            _ if auth_active && !opted_out => AuthRequirement::Required,
+            Some(true) => AuthRequirement::Required,
+            Some(false) => AuthRequirement::Optional,
+            None => AuthRequirement::None,
+        };
+        let pipe_names: Vec<String> = m
+            .function
+            .params
+            .iter()
+            .flat_map(param_pipe_names)
+            .collect();
+        let scanned_throws: Vec<u16> = if er.scan_throws {
+            scanned_throw_statuses(&m.function)
+        } else {
+            Vec::new()
+        };
+        MethodSignals {
+            auth_active,
+            opted_out,
+            has_roles,
+            has_body: request.has_body,
+            pipe_names,
+            throws: &method_doc.throws,
+            scanned_throws,
+            security,
+        }
+    }
 }
 
 /// What a handler's own decorators say about its route and success response.
@@ -350,4 +330,42 @@ pub(super) struct MethodDecorators<'m> {
     /// From `@Header('Content-Type', ...)`.
     pub(super) content_type: Option<String>,
     pub(super) sse: bool,
+}
+
+impl MethodDecorators<'_> {
+    fn status_code(&self) -> u16 {
+        // Nest writes an event stream's head with 200, whatever `@HttpCode` says.
+        self.redirect_code
+            .or(self.sse.then_some(200))
+            .or(self.http_code)
+            .unwrap_or(self.verb.default_status())
+    }
+}
+
+/// Error-response signals of a handler, before its paths are known.
+struct MethodSignals<'d> {
+    auth_active: bool,
+    opted_out: bool,
+    has_roles: bool,
+    has_body: bool,
+    pipe_names: Vec<String>,
+    throws: &'d [(u16, Option<String>)],
+    scanned_throws: Vec<u16>,
+    security: AuthRequirement,
+}
+
+impl MethodSignals<'_> {
+    fn for_path<'p>(&'p self, method: HttpMethod, path: &'p str) -> errors::RouteSignals<'p> {
+        errors::RouteSignals {
+            auth_active: self.auth_active,
+            auth_opted_out: self.opted_out,
+            has_roles: self.has_roles,
+            has_body: self.has_body,
+            pipes: &self.pipe_names,
+            throws: self.throws,
+            scanned_throws: &self.scanned_throws,
+            method: method.as_lower(),
+            path,
+        }
+    }
 }
