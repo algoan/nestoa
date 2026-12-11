@@ -11,8 +11,9 @@ use crate::dialect::{self, is_instance_data, is_name_keyed_map};
 use crate::errors;
 use crate::schema::ComponentSchemas;
 
+use super::operation::operation;
 use super::paths::{anonymous_class_name, warn_param_name_conflicts};
-use super::{AuthRequirement, HttpMethod, ParamLocation, Route};
+use super::{AuthRequirement, HttpMethod, Route};
 
 /// Convert routes + components into an OpenAPI document, in the version
 /// `config.openapi_version` selects (3.1 natively; 3.0.3 via `dialect`).
@@ -76,120 +77,9 @@ pub fn to_openapi(config: &Config, routes: &[Route], mut components: ComponentSc
             ));
         }
         let entry = paths.entry(r.path.clone()).or_default();
-        let mut op = Map::new();
-        if let Some(s) = &r.summary {
-            op.insert("summary".into(), Value::String(s.clone()));
-        }
-        if let Some(d) = &r.description {
-            op.insert("description".into(), Value::String(d.clone()));
-        }
-        // Made unique once the paths are sorted.
-        op.insert(
-            "operationId".into(),
-            Value::String(r.handler.replace('.', "_")),
-        );
-        if r.deprecated {
-            op.insert("deprecated".into(), Value::Bool(true));
-        }
-        if !r.tags.is_empty() {
-            op.insert(
-                "tags".into(),
-                Value::Array(r.tags.iter().cloned().map(Value::String).collect()),
-            );
-        }
-        // Parameters
-        if !r.parameters.is_empty() {
-            let arr: Vec<Value> = r
-                .parameters
-                .iter()
-                .map(|p| {
-                    let mut m = Map::new();
-                    m.insert("name".into(), Value::String(p.name.clone()));
-                    m.insert(
-                        "in".into(),
-                        Value::String(
-                            match p.location {
-                                ParamLocation::Path => "path",
-                                ParamLocation::Query => "query",
-                                ParamLocation::Header => "header",
-                            }
-                            .into(),
-                        ),
-                    );
-                    m.insert("required".into(), Value::Bool(p.required));
-                    if let Some(d) = &p.description {
-                        m.insert("description".into(), Value::String(d.clone()));
-                    }
-                    m.insert("schema".into(), p.schema.clone());
-                    Value::Object(m)
-                })
-                .collect();
-            op.insert("parameters".into(), Value::Array(arr));
-        }
-        // Request body
-        if let Some(body) = &r.request_body {
-            let mut content = Map::new();
-            let mut media = Map::new();
-            media.insert("schema".into(), body.schema.clone());
-            content.insert(body.media_type.into(), Value::Object(media));
-            let mut rb = Map::new();
-            rb.insert("required".into(), Value::Bool(body.required));
-            if let Some(d) = &body.description {
-                rb.insert("description".into(), Value::String(d.clone()));
-            }
-            rb.insert("content".into(), Value::Object(content));
-            op.insert("requestBody".into(), Value::Object(rb));
-        }
-        // Responses
-        let mut responses = Map::new();
-        let mut status = Map::new();
-        status.insert(
-            "description".into(),
-            Value::String(default_status_text(r.status_code).to_string()),
-        );
-        if r.redirect {
-            status.insert(
-                "headers".into(),
-                json!({ "Location": { "description": "The redirect target", "schema": { "type": "string" } } }),
-            );
-        }
-        if let Some(schema) = r.response.as_ref().filter(|_| !bodiless(r.status_code)) {
-            let mut content = Map::new();
-            let mut media = Map::new();
-            media.insert("schema".into(), schema.clone());
-            content.insert(r.response_media_type.clone(), Value::Object(media));
-            status.insert("content".into(), Value::Object(content));
-        }
-        responses.insert(r.status_code.to_string(), Value::Object(status));
-        // Error responses: each references the shared `Error` component so the
-        // body shape is documented once. A code that somehow coincides with the
-        // success status never overwrites it (the success entry was inserted
-        // first and `entry` is a no-op then).
-        for (code, description) in &r.errors {
-            if *code == r.status_code {
-                continue;
-            }
-            let mut status = Map::new();
-            status.insert("description".into(), Value::String(description.clone()));
-            let mut content = Map::new();
-            let mut media = Map::new();
-            media.insert("schema".into(), error_ref.clone());
-            content.insert("application/json".into(), Value::Object(media));
-            status.insert("content".into(), Value::Object(content));
-            responses.insert(code.to_string(), Value::Object(status));
-        }
-        op.insert("responses".into(), Value::Object(responses));
-        if let Some(scheme) = security {
-            let requirement = json!({ scheme.name.clone(): [] });
-            // An empty requirement lets the request go without credentials; an
-            // empty list says outright that the operation is public.
-            let requirements = match r.security {
-                AuthRequirement::None => json!([]),
-                AuthRequirement::Required => json!([requirement]),
-                AuthRequirement::Optional => json!([{}, requirement]),
-            };
+        let op = operation(r, &error_ref, security);
+        if security.is_some() {
             secured |= r.security != AuthRequirement::None;
-            op.insert("security".into(), requirements);
         }
         entry.insert(r.method.as_lower().to_string(), Value::Object(op));
     }
@@ -371,31 +261,4 @@ pub(crate) fn reachable_schemas(
 /// Statuses whose response never carries a body.
 pub(super) fn bodiless(code: u16) -> bool {
     matches!(code, 204 | 205 | 304)
-}
-
-fn default_status_text(code: u16) -> &'static str {
-    match code {
-        200 => "OK",
-        201 => "Created",
-        202 => "Accepted",
-        203 => "Non-Authoritative Information",
-        204 => "No Content",
-        205 => "Reset Content",
-        206 => "Partial Content",
-        207 => "Multi-Status",
-        301 => "Moved Permanently",
-        302 => "Found",
-        303 => "See Other",
-        304 => "Not Modified",
-        307 => "Temporary Redirect",
-        308 => "Permanent Redirect",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        409 => "Conflict",
-        422 => "Unprocessable Entity",
-        500 => "Internal Server Error",
-        _ => "Response",
-    }
 }

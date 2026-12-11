@@ -13,6 +13,7 @@ mod decorators;
 mod document;
 mod handler_body;
 mod method;
+mod operation;
 mod param_merge;
 mod params;
 mod paths;
