@@ -8,7 +8,7 @@ export RUST_BACKTRACE
 
 .DEFAULT_GOAL := help
 
-.PHONY: help ci check test npm-test smoke build build-debug lint fmt fmt-fix clippy bench clean
+.PHONY: help ci check test npm-test smoke build build-debug lint fmt fmt-fix clippy line-limit bench clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -44,7 +44,7 @@ build-debug: ## Build the debug binary
 
 ## --- lint job (ci.yml) ---
 
-lint: fmt clippy ## Run format check + clippy
+lint: fmt clippy line-limit ## Run format check + clippy + line limit
 
 fmt: ## Check formatting (cargo fmt --all -- --check)
 	cargo fmt --all -- --check
@@ -54,6 +54,17 @@ fmt-fix: ## Apply formatting fixes
 
 clippy: ## Run clippy, denying warnings
 	cargo clippy --workspace --all-targets -- -D warnings
+
+MAX_LINES ?= 500
+
+line-limit: ## Fail if a tracked .rs file is over MAX_LINES lines (default 500)
+	@git ls-files -z '*.rs' | xargs -0 wc -l | awk -v max=$(MAX_LINES) ' \
+		{ n = $$1; if (!sub(/^ *[0-9]+ /, "") || $$0 == "total") next; files++ } \
+		n > max { printf "%s: %d lines (limit %d)\n", $$0, n, max; over++ } \
+		END { \
+			if (!files) { print "line-limit: no tracked .rs file found" > "/dev/stderr"; exit 1 } \
+			if (over) exit 1; \
+			printf "line-limit: %d .rs files, all at most %d lines\n", files, max }'
 
 ## --- benchmark (benchmark.yml) ---
 

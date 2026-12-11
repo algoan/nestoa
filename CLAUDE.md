@@ -25,7 +25,7 @@ same PR as the change.
 Run `cargo` from the repository root.
 
 ```sh
-make ci                                # mirrors the CI jobs: fmt check, clippy -D warnings, tests, npm tests, release build, npm smoke test
+make ci                                # mirrors the CI jobs: fmt check, clippy -D warnings, line limit, tests, npm tests, release build, npm smoke test
 cargo test --package nestoa routes     # tests of one module
 cargo test test_name                   # one test
 cargo build --release
@@ -82,3 +82,5 @@ its TypeScript shape.
   `make ci`.
 - PR titles: `[FEAT]`, `[FIX]`, `[CHORE]` or `[DOCS]` followed by the summary.
 - Code comments explain *why* when it isn't obvious; the design rationale belongs in `docs/`.
+- Files stay at most 500 lines (`make line-limit`): split a module into a folder of sibling files
+  before it grows past it.

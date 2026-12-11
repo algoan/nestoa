@@ -100,3 +100,6 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Line limit
+        run: make line-limit
