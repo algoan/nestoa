@@ -9,7 +9,7 @@ use swc_ecma_ast::Decorator;
 use crate::config::AuthScope;
 use crate::errors;
 use crate::globalprefix::versions;
-use crate::interceptors::{Rewrite, request_body_transform, response_override, rewrite_response};
+use crate::interceptors::{Rewrite, response_override, rewrite_response};
 use crate::jsdoc::JsDoc;
 use crate::schema::{SchemaCtx, decorator_name, is_never_schema};
 
@@ -18,17 +18,13 @@ use super::decorators::{
 };
 use super::document::bodiless;
 use super::handler_body::{returns_a_value, scanned_throw_statuses, sends_its_own_response};
-use super::param_merge::add_param;
-use super::params::{ParsedParam, extract_pat};
 use super::paths::{
     ConcretePath, concrete_paths, join_paths, normalize_segment, params_for_path,
     path_matches_suffix, prop_name_text, with_patterns,
 };
-use super::uploads::{BodyField, body_from_fields, is_streamable_file, multipart_body};
-use super::{
-    AuthRequirement, ClassCtx, Extractor, HttpMethod, JSON, RequestBody, Route, RouteParam,
-    VerbDecorator,
-};
+use super::request::HandlerRequest;
+use super::uploads::is_streamable_file;
+use super::{AuthRequirement, ClassCtx, Extractor, HttpMethod, JSON, Route, VerbDecorator};
 
 impl<'a> Extractor<'a> {
     /// The routes of one handler method of a controller, declared in `file`
@@ -77,63 +73,12 @@ impl<'a> Extractor<'a> {
             deprecated = true;
         }
 
-        // Parameters
-        let mut params: Vec<RouteParam> = Vec::new();
-        let mut declared: Vec<RouteParam> = Vec::new();
-        let mut request_body: Option<RequestBody> = None;
-        let mut body_fields: Vec<BodyField> = Vec::new();
-        // `@Headers('Authorization')`: `Some(required)`.
-        let mut reads_authorization: Option<bool> = None;
-        let mut file_param_required = false;
-        for p in &m.function.params {
-            if p.decorators
-                .iter()
-                .any(|d| matches!(decorator_name(d).as_str(), "UploadedFile" | "UploadedFiles"))
-            {
-                file_param_required |= !extract_pat(&p.pat).optional;
-            }
-            if let Some(parsed) = self.classify_param(file, p, &method_doc) {
-                match parsed {
-                    ParsedParam::Routed(rps) => {
-                        for rp in rps {
-                            add_param(&mut params, rp, self.components);
-                        }
-                    }
-                    ParsedParam::Declared(rps) => declared.extend(rps),
-                    ParsedParam::Body(b) => request_body = Some(b),
-                    ParsedParam::BodyField(f) => body_fields.push(f),
-                    ParsedParam::Authorization { required } => {
-                        reads_authorization = Some(reads_authorization == Some(true) || required);
-                    }
-                    ParsedParam::Ignored => {}
-                }
-            }
-        }
-        for rp in declared {
-            add_param(&mut params, rp, self.components);
-        }
-        // `@Body('field')` reads one property of the body; a whole-body
-        // `@Body()` alongside already describes all of them.
-        if request_body.is_none() && !body_fields.is_empty() {
-            request_body = Some(body_from_fields(body_fields));
-        }
-        // Interceptors may accept a request body in a different shape than
-        // the handler's `@Body` parameter (e.g. single-object-or-array).
-        if let Some(body) = request_body.as_mut() {
-            request_body_transform(self.config, &interceptor_names, body);
-        }
-        // A global `ValidationPipe` validates the `@Body`, not the files.
-        let has_body = request_body.is_some();
-        let mut uploads = class.uploads.clone();
-        uploads.extend(self.uploads(file, &m.function.decorators));
-        if !uploads.is_empty() {
-            request_body = Some(multipart_body(
-                request_body,
-                &uploads,
-                file_param_required,
-                self.components,
-            ));
-        }
+        let HandlerRequest {
+            params,
+            body: request_body,
+            has_body,
+            reads_authorization,
+        } = self.handler_request(file, m, class, &method_doc, &interceptor_names);
 
         // Response type. An interceptor may reshape the wire response (e.g.
         // pagination); when it does, the rewritten schema replaces the
