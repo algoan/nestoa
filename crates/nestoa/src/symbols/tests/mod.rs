@@ -1,6 +1,7 @@
 //! Tests of symbol collection and module resolution.
 
 use super::*;
+use crate::symbols::resolver::Resolver;
 use std::path::{Path, PathBuf};
 
 mod packages;

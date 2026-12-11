@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::Project;
+use super::project::Project;
 use super::{ConstInit, FileSymbols, Symbol};
 
 /// What a namespace name stands for.
