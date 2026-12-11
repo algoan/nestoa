@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use swc_ecma_ast::{Class, ClassMember, MethodKind, TsEntityName, TsTypeRef};
+use swc_ecma_ast::{Class, ClassMember, MethodKind};
 
 use crate::config::{Config, ErrorSchema};
 use crate::globalprefix::{Bootstrap, Version};
@@ -387,10 +387,6 @@ impl<'a> Extractor<'a> {
         }
     }
 }
-
-// Avoid dead-code warning on TsTypeRef helper used elsewhere.
-#[allow(dead_code)]
-fn _silence_unused(_: &TsEntityName, _: &TsTypeRef) {}
 
 #[cfg(test)]
 mod tests;
