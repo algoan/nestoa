@@ -787,8 +787,10 @@ impl<'a> Extractor<'a> {
                 Some(_) => content_type.clone().unwrap_or_else(|| JSON.to_string()),
                 None => template.response_media_type.clone(),
             };
+            // `void`, `undefined` or `never`, whichever source gave it: no body.
             let response = overridden
                 .or_else(|| response_value.clone())
+                .filter(|s| !s.is_null() && !is_never_schema(s))
                 .filter(|_| !template.redirect);
             undocumented_body |= untyped_return
                 && response.is_none()
@@ -3012,6 +3014,43 @@ mod tests {
         );
         assert!(components.schemas.contains_key("Cat"));
         assert!(components.schemas.contains_key("Dog"));
+    }
+
+    #[test]
+    fn a_bodyless_route_mapping_or_interceptor_output_leaves_no_body() {
+        let doc = document(
+            "bodyless-overrides",
+            r#"
+            export class Book { title: string; }
+            type NoContent = void;
+            class PassInterceptor<T> implements NestInterceptor<T, Observable<T>> {}
+            class NeverInterceptor implements NestInterceptor<unknown, never> {}
+            @Controller('books')
+            export class BooksController {
+                /**
+                 * @route-mapping{
+                 * 'empty': NoContent
+                 * }
+                 */
+                @Get([':id/empty', ':id/full'])
+                find(): Book { return null as any; }
+                @Get('fail') @UseInterceptors(PassInterceptor) fail(): never { throw new Error(); }
+                @Get('gone') @UseInterceptors(NeverInterceptor) gone(): Book { return null as any; }
+            }
+            "#,
+        );
+        for path in ["/books/{id}/empty", "/books/fail", "/books/gone"] {
+            assert_eq!(
+                doc["paths"][path]["get"]["responses"]["200"],
+                json!({"description": "OK"}),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            doc["paths"]["/books/{id}/full"]["get"]["responses"]["200"]["content"]["application/json"]
+                ["schema"],
+            json!({"$ref": "#/components/schemas/Book"})
+        );
     }
 
     #[test]

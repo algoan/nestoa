@@ -23,6 +23,13 @@ pub struct ComponentSchemas {
     /// hit during lowering finds the in-progress assignment here, which is how
     /// recursive types terminate.
     by_decl: HashMap<(std::path::PathBuf, String), String>,
+    /// Declarations lowered in place rather than named, an alias of `void`,
+    /// `undefined` or `never`, with their schema: a chain of such aliases
+    /// referring to each other more than once is lowered once per alias.
+    inlined: HashMap<(std::path::PathBuf, String), Value>,
+    /// The component names something referred back to while they were
+    /// lowered, which have to be registered whatever their schema.
+    referred_back: HashSet<String>,
     /// Base (sanitized type) name -> the component names registered under it,
     /// in registration order. Used to detect a same-name collision and to
     /// dedupe a later declaration whose lowered schema is structurally equal to
@@ -778,7 +785,13 @@ impl<'a> SchemaCtx<'a> {
         let key = (decl_file.to_path_buf(), sym.name());
         // Already assigned: a repeat reference, or an in-progress recursion
         // that must resolve to the name reserved below.
+        if let Some(schema) = self.components.inlined.get(&key) {
+            return schema.clone();
+        }
         if let Some(name) = self.components.by_decl.get(&key) {
+            if !self.components.schemas.contains_key(name) {
+                self.components.referred_back.insert(name.clone());
+            }
             return ref_value(name);
         }
         let base = sanitize_name(type_name);
@@ -815,11 +828,14 @@ impl<'a> SchemaCtx<'a> {
         // An alias of `void`/`undefined` (`type NoContent = void`) or `never`
         // is not named: each reference lowers as the keyword would, so that a
         // union drops it and a response is left out.
-        if schema.is_null() || is_never_schema(&schema) {
+        let in_place = schema.is_null() || is_never_schema(&schema);
+        if in_place && !self.components.referred_back.contains(&provisional) {
             self.components.allocated.remove(&provisional);
             self.components.by_decl.remove(&key);
+            self.components.inlined.insert(key, schema.clone());
             return schema;
         }
+        let schema = wire_schema(schema);
         // A collision (provisional != base) may still be a duplicate: reuse an
         // earlier sibling with an identical shape instead of adding a copy.
         if provisional != base
@@ -1377,11 +1393,11 @@ impl<'a> SchemaCtx<'a> {
             hidden.push(name);
             return None;
         }
-        let mut schema = match (member.type_ann, member.init) {
-            (Some(t), _) => self.nested_schema(file, &t.type_ann),
+        let mut schema = wire_schema(match (member.type_ann, member.init) {
+            (Some(t), _) => self.ts_type_to_schema(file, &t.type_ann),
             (None, Some(init)) => self.initializer_schema(file, init),
             (None, None) => json!({}),
-        };
+        });
         for d in member.decorators {
             if let Some((constraints, each)) = self.class_validator_constraints(file, d) {
                 for c in &constraints {
@@ -5432,6 +5448,49 @@ mod tests {
         assert_eq!(p["closedRest"]["items"], json!(false));
         assert_eq!(p["byKey"]["additionalProperties"], never);
         assert_eq!(p["maybeByKey"]["additionalProperties"], json!({}));
+    }
+
+    #[test]
+    fn a_chain_of_keyword_aliases_lowers_each_alias_once() {
+        let chain: String = (0..40)
+            .map(|i| format!("export type A{i} = A{n} | A{n};\n", n = i + 1))
+            .chain(["export type A40 = void;\nexport class Holder { a?: A0; }".to_string()])
+            .collect();
+        let (_, schemas) = lower_component(&chain, &chain, "Holder");
+        assert_eq!(schemas.keys().collect::<Vec<_>>(), ["Holder"]);
+        assert_eq!(schemas["Holder"]["properties"]["a"], json!({}));
+    }
+
+    #[test]
+    fn a_keyword_alias_referred_back_to_stays_a_component() {
+        let (_, schemas) = lower_component(
+            "export type Nothing = Extract<Box, string>;\n\
+             export interface Box { value?: Nothing; }",
+            "import { Nothing, Box } from './dto';\n\
+             export interface Holder { nothing?: Nothing; box: Box; }",
+            "Holder",
+        );
+        assert_eq!(
+            schemas["Box"]["properties"]["value"],
+            json!({"$ref": "#/components/schemas/Nothing"})
+        );
+        assert_eq!(schemas["Nothing"], json!({"not": {}}));
+    }
+
+    #[test]
+    fn an_undefined_initializer_is_no_null_property() {
+        let [holder] = lower_all(
+            "",
+            "export class Holder {\n\
+               missing = undefined as undefined;\n\
+               constructor(public absent = undefined as undefined) {}\n\
+             }",
+            &["Holder"],
+        )
+        .try_into()
+        .unwrap();
+        assert_eq!(holder["properties"]["missing"], json!({}));
+        assert_eq!(holder["properties"]["absent"], json!({}));
     }
 
     #[test]
