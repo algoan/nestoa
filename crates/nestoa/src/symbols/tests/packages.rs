@@ -1,6 +1,7 @@
 //! Tests of `node_modules` package resolution: `exports`, `typesVersions` and entries.
 
 use super::*;
+use crate::symbols::packages::satisfies_ts;
 
 #[test]
 fn splits_scoped_and_plain_specifiers() {
