@@ -215,6 +215,41 @@ fn chained_interceptor_bindings_keep_the_earlier_scope() {
 }
 
 #[test]
+fn a_controller_alias_named_like_the_type_parameter_stays_optional() {
+    let (project, _dir, paths) = build(
+        "alias-shadow",
+        &[
+            (
+                "wrap.interceptor.ts",
+                "export class WrapInterceptor<Item> implements NestInterceptor<Item[], { value: Item }> {}",
+            ),
+            (
+                "books.controller.ts",
+                r#"
+                import { WrapInterceptor } from './wrap.interceptor';
+                type Item = string | undefined;
+                @Controller('books')
+                export class BooksController {
+                    @Get()
+                    @UseInterceptors(WrapInterceptor)
+                    public find(): Item[] { return []; }
+                }
+                "#,
+            ),
+        ],
+    );
+    let (routes, components) = extract(&Config::default(), &project, &[paths[1].clone()]);
+    let resp = routes[0].response.as_ref().expect("response schema");
+    assert_eq!(
+        resp["properties"]["value"],
+        json!({"$ref": "#/components/schemas/Item"}),
+        "got {resp}"
+    );
+    assert_eq!(components.schemas["Item"], json!({"type": "string"}));
+    assert!(resp.get("required").is_none(), "got {resp}");
+}
+
+#[test]
 fn a_later_interceptor_ignores_bindings_it_does_not_follow() {
     let (project, _dir, paths) = build(
         "reset",
