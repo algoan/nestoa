@@ -11,6 +11,7 @@ use super::paths::{concrete_paths, join_paths, path_matches_suffix};
 mod controllers;
 mod document;
 mod error_responses;
+mod generated_projects;
 mod params;
 mod paths;
 mod properties;

@@ -35,6 +35,11 @@ inputs: a `properties` theme file or module next to the module's other tests
 (`routes/tests/properties.rs`, `dialect/tests/properties.rs`, …). They suit
 helpers with a rule to check, such as a round trip, idempotence or a
 postcondition on every output, better than restating what the code does.
+`routes/tests/generated_projects.rs` generates whole NestJS projects (DTOs and
+a controller) and checks what every document must hold: no warning or
+`x-unresolved`, every `$ref` resolved, each path template declared as a path
+parameter, two runs identical, nothing 3.1-only left after the 3.0.3 downgrade.
+A new supported TypeScript shape is worth adding to its generator.
 
 - Each runs 256 cases; `PROPTEST_CASES=10000 cargo test` runs more.
 - A failure prints the smallest input proptest found and saves its seed under

@@ -1,6 +1,6 @@
 //! Tests of the 3.1 to 3.0.3 downgrade.
 
-mod properties;
+pub(crate) mod properties;
 
 #[test]
 fn draft_07_spells_tuples_with_an_items_array() {
