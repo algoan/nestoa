@@ -214,7 +214,19 @@ proptest! {
             prop_assert!(doc["components"]["schemas"].get(name).is_some(), "dangling {}\n{}", r, dto);
         }
 
-        for (path, item) in doc["paths"].as_object().unwrap() {
+        // Each route keeps its operation, under its own `/books/r<n>` prefix.
+        let paths = doc["paths"].as_object().unwrap();
+        for (r, route) in spec.routes.iter().enumerate() {
+            let prefix = format!("/books/r{r}");
+            let verb = route.verb.to_lowercase();
+            let documented = paths.iter().any(|(path, item)| {
+                (*path == prefix || path.starts_with(&format!("{prefix}/")))
+                    && item.get(&verb).is_some()
+            });
+            prop_assert!(documented, "no {} {}\n{}", verb, prefix, ctrl);
+        }
+
+        for (path, item) in paths {
             for (verb, op) in item.as_object().unwrap() {
                 let mut declared: Vec<&str> = op["parameters"]
                     .as_array()
