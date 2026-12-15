@@ -219,3 +219,105 @@ fn a_missing_explicit_tsconfig_or_extends_target_warns() {
     assert!(load_tsconfig_paths(&empty, None).is_none());
     assert_eq!(crate::diag::take_warnings(), Vec::<String>::new());
 }
+
+mod properties {
+    //! Property tests of the JSONC reader and the `paths` pattern matcher.
+
+    use super::*;
+    use proptest::prelude::*;
+    use serde_json::Value;
+
+    fn json_value() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::Bool),
+            any::<i32>().prop_map(Value::from),
+            // Strings holding comment markers, commas, brackets and escapes.
+            "([a-z/*,\"\\\\ \\]}]|//|/\\*|\\*/){0,8}".prop_map(Value::String),
+        ];
+        leaf.prop_recursive(4, 32, 4, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
+                prop::collection::vec(("[a-z/*]{0,4}", inner), 0..4)
+                    .prop_map(|entries| Value::Object(entries.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// What JSONC allows between two tokens.
+    fn gap() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec![
+            "",
+            " ",
+            "\n",
+            "// c\n",
+            "//\n",
+            "/* c */",
+            "/** a * b **/",
+            "/*/ x */",
+        ])
+    }
+
+    /// `v` written as JSONC, taking the gaps between tokens from `gaps` in
+    /// turn; a list of even length keeps a trailing comma.
+    fn render(v: &Value, gaps: &mut impl Iterator<Item = &'static str>, out: &mut String) {
+        out.push_str(gaps.next().unwrap_or(""));
+        match v {
+            Value::Array(items) => {
+                out.push('[');
+                for item in items {
+                    render(item, gaps, out);
+                    out.push(',');
+                }
+                if items.len() % 2 == 1 {
+                    out.pop();
+                }
+                out.push_str(gaps.next().unwrap_or(""));
+                out.push(']');
+            }
+            Value::Object(map) => {
+                out.push('{');
+                for (key, item) in map {
+                    out.push_str(gaps.next().unwrap_or(""));
+                    out.push_str(&serde_json::to_string(key).unwrap());
+                    out.push_str(gaps.next().unwrap_or(""));
+                    out.push(':');
+                    render(item, gaps, out);
+                    out.push(',');
+                }
+                if map.len() % 2 == 1 {
+                    out.pop();
+                }
+                out.push_str(gaps.next().unwrap_or(""));
+                out.push('}');
+            }
+            scalar => out.push_str(&serde_json::to_string(scalar).unwrap()),
+        }
+        out.push_str(gaps.next().unwrap_or(""));
+    }
+
+    proptest! {
+        #[test]
+        fn strip_jsonc_recovers_the_json(
+            v in json_value(),
+            gaps in prop::collection::vec(gap(), 0..64),
+        ) {
+            let mut jsonc = String::new();
+            render(&v, &mut gaps.into_iter().cycle(), &mut jsonc);
+            let parsed: Value = serde_json::from_str(&strip_jsonc(&jsonc))
+                .map_err(|e| TestCaseError::fail(format!("{e}: {jsonc}")))?;
+            prop_assert_eq!(parsed, v);
+        }
+
+        #[test]
+        fn a_wildcard_pattern_captures_what_it_wraps(
+            prefix in "[@a-z/]{0,5}",
+            suffix in "[a-z./]{0,4}",
+            middle in "\\PC{0,6}",
+        ) {
+            let specifier = format!("{prefix}{middle}{suffix}");
+            let captured = match_pattern(&format!("{prefix}*{suffix}"), &specifier).unwrap();
+            prop_assert_eq!(format!("{prefix}{captured}{suffix}"), specifier);
+        }
+    }
+}

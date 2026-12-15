@@ -13,6 +13,7 @@ mod generics;
 mod jsdoc;
 mod object_edits;
 mod optionality;
+mod properties;
 mod tuples;
 mod unions;
 mod utility_types;

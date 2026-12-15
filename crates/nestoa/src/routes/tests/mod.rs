@@ -13,6 +13,7 @@ mod document;
 mod error_responses;
 mod params;
 mod paths;
+mod properties;
 mod response_bodies;
 mod responses;
 mod uploads;
