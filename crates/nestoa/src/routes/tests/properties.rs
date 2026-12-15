@@ -113,6 +113,22 @@ proptest! {
         }
     }
 
+    /// A suffix in any casing is stripped.
+    #[test]
+    fn strip_suffix_ci_ignores_the_suffix_case(
+        stem in "[ -~]{0,8}",
+        suffix in "[A-Za-z]{1,10}",
+        upper in prop::collection::vec(any::<bool>(), 10),
+    ) {
+        let cased: String = suffix
+            .chars()
+            .zip(&upper)
+            .map(|(c, up)| if *up { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() })
+            .collect();
+        let name = format!("{stem}{cased}");
+        prop_assert_eq!(strip_suffix_ci(&name, &suffix), stem.as_str());
+    }
+
     /// Each optional parameter doubles the paths, a required one is in every
     /// path, and every path is a well-formed OpenAPI path.
     #[test]
