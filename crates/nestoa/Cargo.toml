@@ -22,3 +22,6 @@ swc_common = { version = "28", features = ["tty-emitter"] }
 swc_ecma_ast = "31"
 swc_ecma_parser = "48"
 swc_ecma_visit = "31"
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

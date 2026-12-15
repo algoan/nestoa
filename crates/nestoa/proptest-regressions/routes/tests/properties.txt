@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e8f276a1da2031ea19e1ac121cd852c117b0968779258307995f87800422dbd6 # shrinks to (express, params) = ("/:p0?/:p1/:p2?", [("p0", true), ("p1", false), ("p2", true)])
