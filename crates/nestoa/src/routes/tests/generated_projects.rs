@@ -228,7 +228,9 @@ proptest! {
             }
         }
 
-        prop_assert_eq!(&document(&dto, &ctrl), &doc, "two runs differ");
+        // Compared as text: `Value` equality ignores the order of object keys.
+        let again = serde_json::to_string(&document(&dto, &ctrl)).unwrap();
+        prop_assert_eq!(again, serde_json::to_string(&doc).unwrap(), "two runs differ");
 
         let mut v30 = doc.clone();
         crate::dialect::downgrade_to_30(&mut v30);
