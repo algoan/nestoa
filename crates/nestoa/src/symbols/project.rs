@@ -160,15 +160,26 @@ impl Project {
         })
     }
 
-    /// What `get` finds for `name` in `file`, or in the module an import or
-    /// re-export of it leads to: the first declaration visible from `file`,
-    /// whatever its kind.
+    /// What `get` finds for the name `file` binds, or in the module a named
+    /// import of it leads to: the first declaration visible from `file`,
+    /// whatever its kind. `None` for a name `file` doesn't bind itself, such
+    /// as a `let` or one only `export *` re-exports, and for a namespace
+    /// import, which is the whole module.
     pub fn resolve_value<T>(
         &self,
         file: &Path,
         name: &str,
         get: &dyn Fn(&FileSymbols, &str) -> Option<T>,
     ) -> Option<(PathBuf, T)> {
+        let fs = self.symbols.get(file)?;
+        let bound = fs.consts.contains_key(name)
+            || fs.declared.contains_key(name)
+            || fs.functions.contains_key(name)
+            || fs.namespaces.contains_key(name)
+            || fs.imports.get(name).is_some_and(|b| !b.is_namespace);
+        if !bound {
+            return None;
+        }
         let mut visited = std::collections::HashSet::new();
         self.resolve_value_inner(file, name, false, &mut visited, get)
     }

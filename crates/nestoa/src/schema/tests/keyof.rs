@@ -96,25 +96,35 @@ fn keyof_typeof_const_object_follows_the_visible_value() {
         &[(
             "dto.ts",
             "export enum Shade { WRONG = 'wrong' }\n\
-             export enum Size { WRONG = 'wrong' }",
+             export enum Size { WRONG = 'wrong' }\n\
+             export const Tone = { WRONG: 1 };\n\
+             export const Bag = { WRONG: 1 };",
         )],
         "export * from './dto';\n\
+         import * as Bag from './dto';\n\
          const Shade = { RIGHT: 1 };\n\
          const Spread = { ...Shade };\n\
          function Size() {}\n\
          const SpreadFunction = { ...Size };\n\
+         let Tone = { RIGHT: 1 };\n\
+         const SpreadLet = { ...Tone };\n\
+         const SpreadModule = { ...Bag };\n\
          enum Merged { A = 'a' }\n\
          namespace Merged { export const B = 'b'; }\n\
          const SpreadMerged = { ...Merged };\n\
          export type ShadeName = keyof typeof Spread;\n\
          export type MergedName = keyof typeof Merged;\n\
          export type SpreadMergedName = keyof typeof SpreadMerged;\n\
-         export type SpreadFunctionName = keyof typeof SpreadFunction;",
+         export type SpreadFunctionName = keyof typeof SpreadFunction;\n\
+         export type SpreadLetName = keyof typeof SpreadLet;\n\
+         export type SpreadModuleName = keyof typeof SpreadModule;",
         &[
             "ShadeName",
             "MergedName",
             "SpreadMergedName",
             "SpreadFunctionName",
+            "SpreadLetName",
+            "SpreadModuleName",
         ],
     );
     let expected = [
@@ -124,6 +134,10 @@ fn keyof_typeof_const_object_follows_the_visible_value() {
         json!({ "x-unresolved": "keyof typeof SpreadMerged" }),
         // A local function shadows the enum too, and has no keys to read.
         json!({ "x-unresolved": "keyof typeof SpreadFunction" }),
+        // So does a local `let`, and `export *` binds no name in the file.
+        json!({ "x-unresolved": "keyof typeof SpreadLet" }),
+        // A namespace import is the module, not its `Bag` export.
+        json!({ "x-unresolved": "keyof typeof SpreadModule" }),
     ];
     assert_eq!(schemas, expected);
 }
