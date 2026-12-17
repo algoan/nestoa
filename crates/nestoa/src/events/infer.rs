@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use swc_common::Spanned;
-use swc_ecma_ast::{Callee, Expr, Lit, MemberProp, TsEntityName, TsType};
+use swc_ecma_ast::{Expr, Lit, MemberProp, TsEntityName, TsType};
 use swc_ecma_visit::{Visit, VisitWith};
 
 use super::publishers::member_key;
@@ -86,25 +86,10 @@ impl<'a> EventExtractor<'a> {
                 },
                 None => self.unresolved_expr(file, expr),
             },
-            Expr::Call(c) => {
-                let method = match &c.callee {
-                    Callee::Expr(callee) => match crate::constval::unwrap(callee) {
-                        Expr::Member(m) if matches!(&*m.obj, Expr::This(_)) => match &m.prop {
-                            MemberProp::Ident(name) => scope.methods.get(name.sym.as_ref()),
-                            _ => None,
-                        },
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                if let Some(Some((decl_file, ty))) = method {
-                    return self.type_schema(decl_file, ty, root);
-                }
-                match self.function_return(file, &c.callee, scope) {
-                    Some((decl_file, ty)) => self.type_schema(&decl_file, &ty, root),
-                    None => self.unresolved_expr(file, expr),
-                }
-            }
+            Expr::Call(c) => match self.call_return(file, &c.callee, scope, depth) {
+                Some((decl_file, ty)) => self.type_schema(&decl_file, &ty, root),
+                None => self.unresolved_expr(file, expr),
+            },
             Expr::Object(o) => self.object_schema(file, o, scope, depth),
             Expr::Array(a) => {
                 let mut items: Vec<Value> = Vec::new();
@@ -158,15 +143,12 @@ impl<'a> EventExtractor<'a> {
 
     /// The declared return type of the function a call names, with the file
     /// declaring it: a function declaration, or a `const` arrow function.
-    fn function_return(
+    pub(super) fn function_return(
         &self,
         file: &Path,
-        callee: &Callee,
+        callee: &Expr,
         scope: &Scope,
     ) -> Option<(PathBuf, TsType)> {
-        let Callee::Expr(callee) = callee else {
-            return None;
-        };
         let Expr::Ident(name) = crate::constval::unwrap(callee) else {
             return None;
         };
@@ -210,21 +192,6 @@ impl<'a> EventExtractor<'a> {
             .unwrap_or_else(|| self.unresolved_expr(file, expr))
     }
 
-    /// The type a local or field `expr` is declared with, with its file.
-    fn declared_of(&self, file: &Path, expr: &Expr, scope: &Scope) -> Option<(PathBuf, TsType)> {
-        match crate::constval::unwrap(expr) {
-            Expr::Ident(i) => match scope.locals.get(i.sym.as_ref()) {
-                Some(Some(Binding::Type(ty))) => Some((file.to_path_buf(), ty.clone())),
-                _ => None,
-            },
-            Expr::Member(m) if matches!(&*m.obj, Expr::This(_)) => match &m.prop {
-                MemberProp::Ident(name) => scope.fields.get(name.sym.as_ref())?.clone(),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     /// Whether `expr` may evaluate to `undefined`, which leaves the property
     /// holding it out of the message.
     pub(super) fn may_be_undefined(
@@ -239,7 +206,7 @@ impl<'a> EventExtractor<'a> {
         }
         match expr {
             Expr::Paren(p) => self.may_be_undefined(file, &p.expr, scope, depth),
-            Expr::Await(a) => match self.declared_of(file, &a.arg, scope) {
+            Expr::Await(a) => match self.value_type(file, &a.arg, scope, depth + 1) {
                 Some((decl_file, ty)) => {
                     self.schema_ctx()
                         .admits_undefined(&decl_file, awaited(&ty), 0)
@@ -262,26 +229,11 @@ impl<'a> EventExtractor<'a> {
             }
             Expr::OptChain(_) => true,
             Expr::Call(c) => {
-                let method = match &c.callee {
-                    Callee::Expr(callee) => match crate::constval::unwrap(callee) {
-                        Expr::Member(m) if matches!(&*m.obj, Expr::This(_)) => match &m.prop {
-                            MemberProp::Ident(name) => {
-                                scope.methods.get(name.sym.as_ref()).cloned()
-                            }
-                            _ => None,
-                        },
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let returned = match method {
-                    Some(declared) => declared,
-                    None => self.function_return(file, &c.callee, scope),
-                };
-                returned.is_some_and(|(decl_file, ty)| {
-                    self.schema_ctx()
-                        .admits_undefined(&decl_file, awaited(&ty), 0)
-                })
+                self.call_return(file, &c.callee, scope, depth)
+                    .is_some_and(|(decl_file, ty)| {
+                        self.schema_ctx()
+                            .admits_undefined(&decl_file, awaited(&ty), 0)
+                    })
             }
             Expr::Member(m) => match (&*m.obj, &m.prop) {
                 (Expr::This(_), MemberProp::Ident(name)) => {
@@ -341,7 +293,7 @@ pub(super) fn reads_any(expr: &Expr, locals: &HashMap<String, Option<Binding>>) 
 }
 
 /// The type a `Promise<T>` resolves to, else `ty`.
-fn awaited(ty: &TsType) -> &TsType {
+pub(super) fn awaited(ty: &TsType) -> &TsType {
     match ty {
         TsType::TsTypeRef(r) if entity_last(&r.type_name) == "Promise" => r
             .type_params

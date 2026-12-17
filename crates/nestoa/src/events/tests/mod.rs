@@ -5,6 +5,7 @@ use crate::config::Publisher;
 use crate::parse::ParsingContext;
 use serde_json::json;
 
+mod calls;
 mod consumers;
 mod infer;
 mod publishers;

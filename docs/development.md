@@ -132,7 +132,7 @@ The code is organised so that most changes touch one file. See
 | A module-resolution scheme (alias, package, namespace) | `symbols/` (`packages.rs`, `namespace.rs`, `project.rs`), plus `tsconfig/mod.rs` for path aliases |
 | Global prefix or versioning | `globalprefix/mod.rs`, `globalprefix/versioning.rs` for versioning |
 | A 3.0.3 downgrade rule, or a draft-07 rewrite of AsyncAPI payloads | `dialect/mod.rs` |
-| A message-event decorator, publisher match or payload inference | `events/consumers.rs`, `events/publishers.rs`, `events/infer.rs` |
+| A message-event decorator, publisher match or payload inference | `events/consumers.rs`, `events/publishers.rs`, `events/infer.rs`, `events/members.rs` |
 | The AsyncAPI document's layout | `asyncapi.rs` |
 
 ## Release

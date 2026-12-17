@@ -95,6 +95,11 @@ types reach:
 - a parameter property, an inherited field (a receiver of `receiverTypes` too) or method;
 - a call to a function, a `const` arrow function or a method of the class declared with a return
   type (`Promise` unwrapped), when every overload declares the same one;
+- a call to a method of a value whose declared type is a class or an interface, of the project or of
+  a package's typings read through [`resolvePackages`](resolve-packages.md) (`cat.ownerId.toHexString()`
+  with `ownerId: ObjectId` is a `string`), inherited methods included, with the same rules. A method
+  whose return type depends on a type parameter of its class, interface or itself, or is `this`,
+  stays unresolved;
 - object and array literals of the above, `await`, `a ? b : c`. A later property or spread replaces
   an earlier one, as in JavaScript (an optional spread property may also leave the earlier one), a
   property whose value may be `undefined` (`book.subtitle?`, `x: T | undefined`) is optional, a lone
@@ -110,9 +115,9 @@ Optional calls (`this.client?.emit(…)`) publish too; calls in a nested class d
 
 `payloadWrappers` only apply to the whole payload: an envelope nested in it is documented as is.
 
-Anything else (a method call on a value, an untyped callback parameter, …) is
-[`x-unresolved`](../cli.md#diagnostics-and---strict) with its source text, and `--strict` reports
-it. A payload of `undefined` gives a message without payload.
+Anything else (a method of a built-in type such as `Date` or `string`, an optional call `a?.b()`, an
+untyped callback parameter, …) is [`x-unresolved`](../cli.md#diagnostics-and---strict) with its
+source text, and `--strict` reports it. A payload of `undefined` gives a message without payload.
 
 ## The document
 
