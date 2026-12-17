@@ -16,6 +16,7 @@ use crate::symbols::{Project, Symbol};
 
 mod consumers;
 mod infer;
+mod members;
 mod object;
 mod publishers;
 mod scope;
