@@ -46,6 +46,9 @@ type Keys = IndexSet<String>;
 enum Value {
     Enum(Shared<TsEnumDecl>),
     Const(ConstInit),
+    /// Another value declaration, such as a function, which shadows any
+    /// further one of its name but has no keys nestoa reads.
+    Other,
 }
 
 struct KeyReader<'a> {
@@ -73,6 +76,7 @@ impl KeyReader<'_> {
                     .then(|| enum_member_values(&e).into_iter().map(|(n, _)| n).collect());
             }
             (decl_file, Value::Const(c)) => (decl_file, c),
+            (_, Value::Other) => return None,
         };
         // An annotation replaces the literal's keys, `Record<string, T>` with `string`.
         if c.is_annotated() {
@@ -107,8 +111,12 @@ impl KeyReader<'_> {
             if let Some(c) = fs.consts.get(n) {
                 return Some(Value::Const(c.clone()));
             }
-            match fs.declared.get(n)? {
-                Symbol::Enum(e) => Some(Value::Enum(e.clone())),
+            match fs.declared.get(n) {
+                Some(Symbol::Enum(e)) => Some(Value::Enum(e.clone())),
+                Some(Symbol::Class(_)) => Some(Value::Other),
+                _ if fs.functions.contains_key(n) || fs.namespaces.contains_key(n) => {
+                    Some(Value::Other)
+                }
                 _ => None,
             }
         })

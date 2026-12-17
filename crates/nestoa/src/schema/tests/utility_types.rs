@@ -165,23 +165,37 @@ fn keyof_typeof_const_object_with_unreadable_keys_stays_unresolved() {
 #[test]
 fn keyof_typeof_const_object_follows_the_visible_value() {
     let schemas = lower_with(
-        &[("dto.ts", "export enum Shade { WRONG = 'wrong' }")],
+        &[(
+            "dto.ts",
+            "export enum Shade { WRONG = 'wrong' }\n\
+             export enum Size { WRONG = 'wrong' }",
+        )],
         "export * from './dto';\n\
          const Shade = { RIGHT: 1 };\n\
          const Spread = { ...Shade };\n\
+         function Size() {}\n\
+         const SpreadFunction = { ...Size };\n\
          enum Merged { A = 'a' }\n\
          namespace Merged { export const B = 'b'; }\n\
          const SpreadMerged = { ...Merged };\n\
          export type ShadeName = keyof typeof Spread;\n\
          export type MergedName = keyof typeof Merged;\n\
-         export type SpreadMergedName = keyof typeof SpreadMerged;",
-        &["ShadeName", "MergedName", "SpreadMergedName"],
+         export type SpreadMergedName = keyof typeof SpreadMerged;\n\
+         export type SpreadFunctionName = keyof typeof SpreadFunction;",
+        &[
+            "ShadeName",
+            "MergedName",
+            "SpreadMergedName",
+            "SpreadFunctionName",
+        ],
     );
     let expected = [
         json!({ "type": "string", "enum": ["RIGHT"] }),
         // A namespace merged into an enum adds its exports to the enum's keys.
         json!({ "x-unresolved": "keyof typeof Merged" }),
         json!({ "x-unresolved": "keyof typeof SpreadMerged" }),
+        // A local function shadows the enum too, and has no keys to read.
+        json!({ "x-unresolved": "keyof typeof SpreadFunction" }),
     ];
     assert_eq!(schemas, expected);
 }
