@@ -162,6 +162,30 @@ fn keyof_typeof_const_object_with_unreadable_keys_stays_unresolved() {
     }
 }
 
+#[test]
+fn keyof_typeof_const_object_follows_the_visible_value() {
+    let schemas = lower_with(
+        &[("dto.ts", "export enum Shade { WRONG = 'wrong' }")],
+        "export * from './dto';\n\
+         const Shade = { RIGHT: 1 };\n\
+         const Spread = { ...Shade };\n\
+         enum Merged { A = 'a' }\n\
+         namespace Merged { export const B = 'b'; }\n\
+         const SpreadMerged = { ...Merged };\n\
+         export type ShadeName = keyof typeof Spread;\n\
+         export type MergedName = keyof typeof Merged;\n\
+         export type SpreadMergedName = keyof typeof SpreadMerged;",
+        &["ShadeName", "MergedName", "SpreadMergedName"],
+    );
+    let expected = [
+        json!({ "type": "string", "enum": ["RIGHT"] }),
+        // A namespace merged into an enum adds its exports to the enum's keys.
+        json!({ "x-unresolved": "keyof typeof Merged" }),
+        json!({ "x-unresolved": "keyof typeof SpreadMerged" }),
+    ];
+    assert_eq!(schemas, expected);
+}
+
 /// Each constant spreads the previous one three times: read once per
 /// constant, the keys come at once instead of after 3^20 spreads.
 #[test]

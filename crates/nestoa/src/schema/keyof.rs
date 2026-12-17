@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexSet;
-use serde_json::{Value, json};
+use serde_json::json;
 use swc_common::{BytePos, Spanned};
 use swc_ecma_ast::{
-    Expr, MemberProp, Prop, PropName, PropOrSpread, TsEntityName, TsType, TsTypeQueryExpr,
+    Expr, MemberProp, Prop, PropName, PropOrSpread, TsEntityName, TsEnumDecl, TsType,
+    TsTypeQueryExpr,
 };
 
-use crate::symbols::{Project, Symbol, enum_member_values};
+use crate::symbols::{ConstInit, Project, Shared, Symbol, enum_member_values};
 
 use super::SchemaCtx;
 
@@ -19,7 +20,7 @@ impl SchemaCtx<'_> {
     /// constant `X` initialised with an object literal. Any other `keyof` is
     /// `None`: an object's `properties` leave out its index signatures, so its
     /// key set cannot be read off its schema.
-    pub(super) fn keyof_schema(&self, file: &Path, operand: &TsType) -> Option<Value> {
+    pub(super) fn keyof_schema(&self, file: &Path, operand: &TsType) -> Option<serde_json::Value> {
         let TsType::TsTypeQuery(q) = operand else {
             return None;
         };
@@ -41,6 +42,12 @@ impl SchemaCtx<'_> {
 
 type Keys = IndexSet<String>;
 
+/// A value whose keys `keyof typeof` reads.
+enum Value {
+    Enum(Shared<TsEnumDecl>),
+    Const(ConstInit),
+}
+
 struct KeyReader<'a> {
     project: &'a Project,
     /// The keys of each constant read so far, by its initializer, so a
@@ -53,10 +60,20 @@ impl KeyReader<'_> {
     /// The keys of the value `name` names in `file`: an enum's member names,
     /// or the keys of a constant object.
     fn value_keys(&mut self, file: &Path, name: &str) -> Option<Keys> {
-        if let Some((_, Symbol::Enum(e))) = self.project.resolve(file, name) {
-            return Some(enum_member_values(&e).into_iter().map(|(n, _)| n).collect());
-        }
-        let (decl_file, c) = self.project.resolve_const(file, name)?;
+        let (decl_file, c) = match self.resolve(file, name)? {
+            (decl_file, Value::Enum(e)) => {
+                // A namespace merged into the enum adds its exports as keys.
+                let merged = self
+                    .project
+                    .symbols
+                    .get(&decl_file)?
+                    .namespaces
+                    .contains_key(&*e.id.sym);
+                return (!merged)
+                    .then(|| enum_member_values(&e).into_iter().map(|(n, _)| n).collect());
+            }
+            (decl_file, Value::Const(c)) => (decl_file, c),
+        };
         // An annotation replaces the literal's keys, `Record<string, T>` with `string`.
         if c.is_annotated() {
             return None;
@@ -72,6 +89,29 @@ impl KeyReader<'_> {
         let keys = self.object_keys(scope, c.init());
         self.constants.insert(id, keys.clone());
         keys
+    }
+
+    /// The enum or constant `name` names in `file`. A plain name is the first
+    /// one visible, so a local constant shadows an enum `export *` brings in.
+    fn resolve(&self, file: &Path, name: &str) -> Option<(PathBuf, Value)> {
+        if name.contains('.') {
+            return match self.project.resolve(file, name) {
+                Some((decl_file, Symbol::Enum(e))) => Some((decl_file, Value::Enum(e))),
+                _ => {
+                    let (decl_file, c) = self.project.resolve_const(file, name)?;
+                    Some((decl_file, Value::Const(c)))
+                }
+            };
+        }
+        self.project.resolve_value(file, name, &|fs, n| {
+            if let Some(c) = fs.consts.get(n) {
+                return Some(Value::Const(c.clone()));
+            }
+            match fs.declared.get(n)? {
+                Symbol::Enum(e) => Some(Value::Enum(e.clone())),
+                _ => None,
+            }
+        })
     }
 
     /// The keys of the object `expr` evaluates to, in source order. `None`

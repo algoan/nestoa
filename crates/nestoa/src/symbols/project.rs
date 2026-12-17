@@ -160,6 +160,19 @@ impl Project {
         })
     }
 
+    /// What `get` finds for `name` in `file`, or in the module an import or
+    /// re-export of it leads to: the first declaration visible from `file`,
+    /// whatever its kind.
+    pub fn resolve_value<T>(
+        &self,
+        file: &Path,
+        name: &str,
+        get: &dyn Fn(&FileSymbols, &str) -> Option<T>,
+    ) -> Option<(PathBuf, T)> {
+        let mut visited = std::collections::HashSet::new();
+        self.resolve_value_inner(file, name, false, &mut visited, get)
+    }
+
     pub(super) fn resolve_const_inner(
         &self,
         file: &Path,
