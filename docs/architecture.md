@@ -136,6 +136,7 @@ Statically evaluates the expressions used as paths, versions and decorator argum
 
 - `mod.rs`: `ComponentSchemas`, `SchemaCtx` and `TypeEnv`.
 - `lower.rs`: `ts_type_to_schema`, the lowering of type expressions.
+- `keyof.rs`: `keyof typeof X`, the member names of an enum.
 - `type_ref.rs`: type references, built-in wrappers, utility types and named declarations.
 - `class.rs`: declarations: classes, their heritage, members and initialisers.
 - `edit.rs`: property-set edits (`Partial`, `Pick`, `Omit`, …) and object flattening.

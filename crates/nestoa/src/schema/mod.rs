@@ -9,6 +9,7 @@ use crate::symbols::Project;
 mod class;
 mod edit;
 mod generics;
+mod keyof;
 mod lower;
 mod names;
 mod optional;
