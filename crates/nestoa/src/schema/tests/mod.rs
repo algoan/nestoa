@@ -11,6 +11,7 @@ mod declarations;
 mod generic_defaults;
 mod generics;
 mod jsdoc;
+mod keyof;
 mod object_edits;
 mod optionality;
 mod properties;

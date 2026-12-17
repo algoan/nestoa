@@ -34,12 +34,13 @@ fn type_operators_and_indexed_access_are_lowered() {
 #[test]
 fn unsupported_type_forms_stay_visible() {
     let main = "const config = { a: 1 };\n\
+         const widened: Record<string, number> = { a: 1 };\n\
          export class Dict { [k: string]: number; }\n\
          export class Gaps {\n\
            mapped: { [K in 'a']: K };\n\
            cond: string extends number ? 1 : 2;\n\
            query: typeof config;\n\
-           keys: keyof typeof config;\n\
+           keys: keyof typeof widened;\n\
            dict: keyof Dict;\n\
            missing: Dict['nope'];\n\
            tpl: `v${number}`;\n\
@@ -62,7 +63,7 @@ fn unsupported_type_forms_stay_visible() {
     assert_eq!(unresolved("mapped"), json!("{ [K in 'a']: K }"));
     assert_eq!(unresolved("cond"), json!("string extends number ? 1 : 2"));
     assert_eq!(unresolved("query"), json!("typeof config"));
-    assert_eq!(unresolved("keys"), json!("keyof typeof config"));
+    assert_eq!(unresolved("keys"), json!("keyof typeof widened"));
     assert_eq!(unresolved("missing"), json!("Dict['nope']"));
     assert_eq!(
         p["tpl"],

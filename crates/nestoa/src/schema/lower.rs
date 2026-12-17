@@ -6,12 +6,11 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use swc_common::{Span, Spanned};
 use swc_ecma_ast::{
-    TsArrayType, TsEntityName, TsKeywordTypeKind, TsLit, TsType, TsTypeElement, TsTypeLit,
-    TsTypeOperatorOp, TsTypeQueryExpr, TsUnionOrIntersectionType,
+    TsArrayType, TsKeywordTypeKind, TsLit, TsType, TsTypeElement, TsTypeLit, TsTypeOperatorOp,
+    TsUnionOrIntersectionType,
 };
 
 use crate::jsdoc::JsDoc;
-use crate::symbols::{Symbol, enum_member_values};
 
 use super::SchemaCtx;
 use super::edit::flatten_object;
@@ -106,27 +105,6 @@ impl<'a> SchemaCtx<'a> {
             TsType::TsFnOrConstructorType(_) => self.unsupported(file, ty, "function"),
             TsType::TsTypePredicate(_) => self.unsupported(file, ty, "type predicate"),
         }
-    }
-
-    /// `keyof typeof SomeEnum`: the enum's member names. Any other `keyof` is
-    /// `None`: an object's `properties` leave out its index signatures, so its
-    /// key set cannot be read off its schema.
-    fn keyof_schema(&self, file: &Path, operand: &TsType) -> Option<Value> {
-        let TsType::TsTypeQuery(q) = operand else {
-            return None;
-        };
-        let TsTypeQueryExpr::TsEntityName(TsEntityName::Ident(id)) = &q.expr_name else {
-            return None;
-        };
-        let (_, Symbol::Enum(e)) = self.project.resolve(file, id.sym.as_ref())? else {
-            return None;
-        };
-        let names: Vec<String> = enum_member_values(&e).into_iter().map(|(n, _)| n).collect();
-        Some(if names.is_empty() {
-            json!({ "not": {} })
-        } else {
-            json!({ "type": "string", "enum": names })
-        })
     }
 
     /// `X['k']`: the schema of property `k` of an object-shaped `X`.

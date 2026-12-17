@@ -94,7 +94,8 @@ applies to a route with a `@Body`.
 | `A \| B` | `anyOf`, or one merged `enum` for literals |
 | `A & B` | `allOf` |
 | `class B extends A`, `interface B extends A` | `allOf` with the base |
-| `enum`, `Enum.MEMBER`, `keyof typeof Enum` | `enum`, with computed members (`1 << 2`, `A \| B`, `B = A`) evaluated, and a value several members share listed once |
+| `enum`, `Enum.MEMBER`, `keyof typeof Enum` | `enum`, with computed members (`1 << 2`, `A \| B`, `B = A`) evaluated, and a value several members share listed once; `keyof typeof` an enum merged with a `namespace`, whose exports add keys, is `x-unresolved` |
+| `keyof typeof X`, `X` a `const` object literal (`as const` and `satisfies` allowed) | a string `enum` of its keys, spreads of enums and of other such constants included; `x-unresolved` when a key is computed or numeric, a spread is anything else (a cast `...(A as T)` included), a constant inside a `namespace` spreads another, or `X` has a type annotation or an `as T` cast, which widen its keys |
 | `Partial`, `Required`, `Pick`, `Omit`, `Readonly` | the reshaped object |
 | `NonNullable<T>` | `T` without its `null` member |
 | `Record<'a' \| 'b', V>` | `properties` `a` and `b`, both required |
