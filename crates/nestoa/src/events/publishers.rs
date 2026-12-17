@@ -36,13 +36,16 @@ impl<'a> EventExtractor<'a> {
         let tag = strip_suffix_ci(class_name, "Controller").to_string();
         for member in &class.body {
             let mut scan = MemberScan::default();
+            class.type_params.visit_with(&mut scan);
             let (name, documented) = match member {
                 ClassMember::Method(m) => {
+                    m.function.type_params.visit_with(&mut scan);
                     m.function.params.visit_with(&mut scan);
                     m.function.body.visit_with(&mut scan);
                     (prop_name_text(&m.key), true)
                 }
                 ClassMember::PrivateMethod(m) => {
+                    m.function.type_params.visit_with(&mut scan);
                     m.function.params.visit_with(&mut scan);
                     m.function.body.visit_with(&mut scan);
                     (format!("#{}", m.key.name), true)
@@ -79,6 +82,7 @@ impl<'a> EventExtractor<'a> {
                 locals: &scan.bindings,
                 fields: &fields,
                 methods: &methods,
+                types: &scan.types,
             };
             for call in &scan.calls {
                 let Some(publisher) = self.publisher_of(call, &fields) else {

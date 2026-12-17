@@ -1,6 +1,6 @@
 //! The names a class member binds, and the calls it makes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use swc_common::Spanned;
 use swc_ecma_ast::{CallExpr, Callee, Class, Expr, Pat, TsParamPropParam, TsType, VarDeclarator};
@@ -33,6 +33,8 @@ pub(super) struct Scope<'s> {
     pub(super) fields: &'s HashMap<String, Declared>,
     /// The declared return type of each method of the class.
     pub(super) methods: &'s HashMap<String, Declared>,
+    /// The type names the member and its class declare.
+    pub(super) types: &'s HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -48,6 +50,8 @@ pub(super) enum Binding {
 pub(super) struct MemberScan {
     pub(super) calls: Vec<CallExpr>,
     pub(super) bindings: HashMap<String, Option<Binding>>,
+    /// Type parameters, and local interfaces, type aliases and enums.
+    pub(super) types: HashSet<String>,
 }
 
 impl MemberScan {
@@ -135,6 +139,26 @@ impl Visit for MemberScan {
     fn visit_fn_decl(&mut self, f: &swc_ecma_ast::FnDecl) {
         self.bind(f.ident.sym.to_string(), None);
         f.visit_children_with(self);
+    }
+
+    fn visit_ts_type_param(&mut self, p: &swc_ecma_ast::TsTypeParam) {
+        self.types.insert(p.name.sym.to_string());
+        p.visit_children_with(self);
+    }
+
+    fn visit_ts_interface_decl(&mut self, d: &swc_ecma_ast::TsInterfaceDecl) {
+        self.types.insert(d.id.sym.to_string());
+        d.visit_children_with(self);
+    }
+
+    fn visit_ts_type_alias_decl(&mut self, d: &swc_ecma_ast::TsTypeAliasDecl) {
+        self.types.insert(d.id.sym.to_string());
+        d.visit_children_with(self);
+    }
+
+    fn visit_ts_enum_decl(&mut self, d: &swc_ecma_ast::TsEnumDecl) {
+        self.types.insert(d.id.sym.to_string());
+        d.visit_children_with(self);
     }
 
     fn visit_class_decl(&mut self, c: &swc_ecma_ast::ClassDecl) {

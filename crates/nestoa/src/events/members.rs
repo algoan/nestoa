@@ -78,7 +78,11 @@ impl EventExtractor<'_> {
                 Binding::Init(init) => self.value_type(file, init, scope, depth + 1),
             },
             Expr::Member(m) if matches!(&*m.obj, Expr::This(_)) => match &m.prop {
-                MemberProp::Ident(name) => scope.fields.get(name.sym.as_ref())?.clone(),
+                MemberProp::Ident(name) => {
+                    let (decl_file, ty) = scope.fields.get(name.sym.as_ref())?.clone()?;
+                    // A field typed with a type parameter of the class.
+                    (!mentions(&ty, scope.types)).then_some((decl_file, ty))
+                }
                 _ => None,
             },
             Expr::Member(m) => {
@@ -247,11 +251,13 @@ fn class_declares(class: &Class, name: &str) -> bool {
     })
 }
 
-/// A type written in the member, unless it names a class or other binding
-/// the member declares, which shadows the module's declaration of that name.
+/// A type written in the member, unless it names a class, a type parameter
+/// or another type the member or its class declares, which shadows the
+/// module's declaration of that name.
 fn written_in_member(file: &Path, ty: &TsType, scope: &Scope) -> Option<(PathBuf, TsType)> {
-    let locals: HashSet<String> = scope.locals.keys().cloned().collect();
-    (!mentions(ty, &locals)).then(|| (file.to_path_buf(), ty.clone()))
+    let mut shadowing: HashSet<String> = scope.locals.keys().cloned().collect();
+    shadowing.extend(scope.types.iter().cloned());
+    (!mentions(ty, &shadowing)).then(|| (file.to_path_buf(), ty.clone()))
 }
 
 /// The name of the type `ty` refers to, `| undefined` and `| null` aside.

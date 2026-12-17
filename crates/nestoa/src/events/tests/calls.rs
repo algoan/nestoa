@@ -132,6 +132,17 @@ fn a_receiver_the_member_shadows_or_that_is_untyped_is_not_followed() {
             let later = cat;\n\
             this.client.emit('reassignable', later.ownerId.toHexString());\n\
           }\n\
+          generic<Cat extends { ownerId: { toHexString(): number } }>(cat: Cat) {\n\
+            this.client.emit('type_parameter', cat.ownerId.toHexString());\n\
+          }\n\
+          local(raw: unknown) {\n\
+            interface Cat { ownerId: { toHexString(): number } }\n\
+            this.client.emit('local_interface', (raw as Cat).ownerId.toHexString());\n\
+          }\n\
+        }\n\
+        export class GenericShelf<Cat> {\n\
+          constructor(private client: ClientProxy, private pet: Cat) {}\n\
+          send() { this.client.emit('class_parameter', this.pet.ownerId.toHexString()); }\n\
         }";
     let (events, _) = extract(
         "method-calls-shadowed",
@@ -168,6 +179,18 @@ fn a_receiver_the_member_shadows_or_that_is_untyped_is_not_followed() {
             (
                 "reassignable",
                 &json!({ "x-unresolved": "later.ownerId.toHexString()" })
+            ),
+            (
+                "type_parameter",
+                &json!({ "x-unresolved": "cat.ownerId.toHexString()" })
+            ),
+            (
+                "local_interface",
+                &json!({ "x-unresolved": "(raw as Cat).ownerId.toHexString()" })
+            ),
+            (
+                "class_parameter",
+                &json!({ "x-unresolved": "this.pet.ownerId.toHexString()" })
             ),
         ]
     );
