@@ -186,14 +186,24 @@ pub struct ConstInit {
 
 impl ConstInit {
     pub fn init(&self) -> &swc_ecma_ast::Expr {
+        self.declarator()
+            .init
+            .as_deref()
+            .expect("a const has an initializer")
+    }
+
+    /// Whether the variable declares its type (`const X: T = …`), which then
+    /// replaces the type of its initializer.
+    pub fn is_annotated(&self) -> bool {
+        matches!(&self.declarator().name, swc_ecma_ast::Pat::Ident(id) if id.type_ann.is_some())
+    }
+
+    fn declarator(&self) -> &swc_ecma_ast::VarDeclarator {
         let item = item_at(&self.module.body, &self.path).expect("a const's path names an item");
         let Some(Decl::Var(v)) = declaration(item) else {
             unreachable!("a const's item is a variable declaration")
         };
-        v.decls[self.decl]
-            .init
-            .as_deref()
-            .expect("a const has an initializer")
+        &v.decls[self.decl]
     }
 }
 

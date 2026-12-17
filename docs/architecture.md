@@ -136,7 +136,7 @@ Statically evaluates the expressions used as paths, versions and decorator argum
 
 - `mod.rs`: `ComponentSchemas`, `SchemaCtx` and `TypeEnv`.
 - `lower.rs`: `ts_type_to_schema`, the lowering of type expressions.
-- `keyof.rs`: `keyof typeof X`, the member names of an enum.
+- `keyof.rs`: `keyof typeof X`, the keys of an enum or of a constant object literal.
 - `type_ref.rs`: type references, built-in wrappers, utility types and named declarations.
 - `class.rs`: declarations: classes, their heritage, members and initialisers.
 - `edit.rs`: property-set edits (`Partial`, `Pick`, `Omit`, …) and object flattening.
@@ -147,7 +147,7 @@ Statically evaluates the expressions used as paths, versions and decorator argum
 - `names.rs`: names, keys, enum values, `$ref`s and descriptions written into schemas.
 
 
-lowers TypeScript types to JSON Schema. This is the largest module and where most type-handling lives: primitives, arrays, tuples, unions (`anyOf`/merged enums), intersections (`allOf`), utility types (`Promise`/`Observable`/`Awaited`/`Partial`/`Pick`/`Omit`/`Record`/`NonNullable`/`Set`/`Map`/etc.; a property-set edit on a type with an unresolved parent keeps that parent as an `x-unresolved` `allOf` branch), class properties (fields, constructor parameter properties, initialiser-inferred types, and the `@Exclude`/`@ApiHideProperty`/`@IsOptional`/`@ApiPropertyOptional`/`@ApiProperty({required})` decorators, and the class-validator constraints, `@MaxLength`, `@Min`, `@IsInt`, …), `Exclude`/`Extract` (on the lowered union members; `x-unresolved` when assignability cannot be decided from the schemas), `readonly T[]`, `keyof typeof Enum`, `X['k']`, qualified enum members, `Date`. Reusable named types are collected into `ComponentSchemas` and referenced via `$ref`.
+lowers TypeScript types to JSON Schema. This is the largest module and where most type-handling lives: primitives, arrays, tuples, unions (`anyOf`/merged enums), intersections (`allOf`), utility types (`Promise`/`Observable`/`Awaited`/`Partial`/`Pick`/`Omit`/`Record`/`NonNullable`/`Set`/`Map`/etc.; a property-set edit on a type with an unresolved parent keeps that parent as an `x-unresolved` `allOf` branch), class properties (fields, constructor parameter properties, initialiser-inferred types, and the `@Exclude`/`@ApiHideProperty`/`@IsOptional`/`@ApiPropertyOptional`/`@ApiProperty({required})` decorators, and the class-validator constraints, `@MaxLength`, `@Min`, `@IsInt`, …), `Exclude`/`Extract` (on the lowered union members; `x-unresolved` when assignability cannot be decided from the schemas), `readonly T[]`, `keyof typeof` an enum or a constant object, `X['k']`, qualified enum members, `Date`. Reusable named types are collected into `ComponentSchemas` and referenced via `$ref`.
 
 ### `jsdoc/`
 

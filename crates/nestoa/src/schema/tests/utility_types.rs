@@ -34,12 +34,13 @@ fn type_operators_and_indexed_access_are_lowered() {
 #[test]
 fn unsupported_type_forms_stay_visible() {
     let main = "const config = { a: 1 };\n\
+         const widened: Record<string, number> = { a: 1 };\n\
          export class Dict { [k: string]: number; }\n\
          export class Gaps {\n\
            mapped: { [K in 'a']: K };\n\
            cond: string extends number ? 1 : 2;\n\
            query: typeof config;\n\
-           keys: keyof typeof config;\n\
+           keys: keyof typeof widened;\n\
            dict: keyof Dict;\n\
            missing: Dict['nope'];\n\
            tpl: `v${number}`;\n\
@@ -62,7 +63,7 @@ fn unsupported_type_forms_stay_visible() {
     assert_eq!(unresolved("mapped"), json!("{ [K in 'a']: K }"));
     assert_eq!(unresolved("cond"), json!("string extends number ? 1 : 2"));
     assert_eq!(unresolved("query"), json!("typeof config"));
-    assert_eq!(unresolved("keys"), json!("keyof typeof config"));
+    assert_eq!(unresolved("keys"), json!("keyof typeof widened"));
     assert_eq!(unresolved("missing"), json!("Dict['nope']"));
     assert_eq!(
         p["tpl"],
@@ -71,6 +72,83 @@ fn unsupported_type_forms_stay_visible() {
     // An index signature is not a property, so the class's keys are unknown
     // even though its `properties` is empty.
     assert_eq!(unresolved("dict"), json!("keyof Dict"));
+}
+
+#[test]
+fn keyof_typeof_const_object_lists_its_keys() {
+    let schemas = lower_all(
+        "export enum Fiction { NOVEL = 'NOVEL', POEM = 'POEM' }\n\
+         export enum Rank { FIRST, SECOND }\n\
+         export const Colour = { BLACK: 'black', GINGER: 'ginger' } as const;",
+        "import { Colour, Fiction, Rank } from './dto';\n\
+         enum NonFiction { ESSAY = 'ESSAY', BIOGRAPHY = 'BIOGRAPHY' }\n\
+         const Genre = { ...Fiction, ...NonFiction };\n\
+         const Coat = { ...Colour, 'tabby-grey': 'grey', WHITE: 'white' } satisfies Record<string, string>;\n\
+         const Alias = Coat;\n\
+         const BLACK = 'black';\n\
+         const Mixed = ({ BLACK, ...Rank, describe() { return ''; }, get size() { return 1; } });\n\
+         const Empty = {} as const;\n\
+         export type GenreName = keyof typeof Genre;\n\
+         export type ColourName = keyof typeof Colour;\n\
+         export type CoatName = keyof typeof Alias;\n\
+         export type MixedName = keyof typeof Mixed;\n\
+         export type EmptyName = keyof typeof Empty;",
+        &[
+            "GenreName",
+            "ColourName",
+            "CoatName",
+            "MixedName",
+            "EmptyName",
+        ],
+    );
+    let expected = [
+        json!({ "type": "string", "enum": ["NOVEL", "POEM", "ESSAY", "BIOGRAPHY"] }),
+        json!({ "type": "string", "enum": ["BLACK", "GINGER"] }),
+        json!({ "type": "string", "enum": ["BLACK", "GINGER", "tabby-grey", "WHITE"] }),
+        json!({ "type": "string", "enum": ["BLACK", "FIRST", "SECOND", "describe", "size"] }),
+        json!({ "not": {} }),
+    ];
+    assert_eq!(schemas, expected);
+}
+
+#[test]
+fn keyof_typeof_const_object_with_unreadable_keys_stays_unresolved() {
+    let names = [
+        "Computed",
+        "Numeric",
+        "Called",
+        "Annotated",
+        "Cast",
+        "SpreadAnnotated",
+        "Variable",
+    ];
+    let schemas = lower_all(
+        "export const KEY = 'a';\n\
+         export function make() { return { b: 1 }; }",
+        "import { KEY, make } from './dto';\n\
+         const Computed = { [KEY]: 1, c: 2 };\n\
+         const Numeric = { 1: 'one' } as const;\n\
+         const Called = { ...make(), c: 2 };\n\
+         const Annotated: Record<string, number> = { a: 1 };\n\
+         const Cast = { a: 1 } as Record<string, number>;\n\
+         const SpreadAnnotated = { ...Annotated };\n\
+         let Variable = { a: 1 };\n\
+         export type Computed = keyof typeof Computed;\n\
+         export type Numeric = keyof typeof Numeric;\n\
+         export type Called = keyof typeof Called;\n\
+         export type Annotated = keyof typeof Annotated;\n\
+         export type Cast = keyof typeof Cast;\n\
+         export type SpreadAnnotated = keyof typeof SpreadAnnotated;\n\
+         export type Variable = keyof typeof Variable;",
+        &names,
+    );
+    for (name, schema) in names.iter().zip(schemas) {
+        assert_eq!(
+            schema,
+            json!({ "x-unresolved": format!("keyof typeof {name}") }),
+            "{name}"
+        );
+    }
 }
 
 #[test]
