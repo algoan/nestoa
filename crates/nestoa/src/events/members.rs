@@ -62,13 +62,13 @@ impl EventExtractor<'_> {
             Expr::Paren(p) => self.value_type(file, &p.expr, scope, depth),
             Expr::TsNonNull(n) => self.value_type(file, &n.expr, scope, depth),
             Expr::TsSatisfies(s) => self.value_type(file, &s.expr, scope, depth),
-            Expr::TsAs(a) => Some((file.to_path_buf(), (*a.type_ann).clone())),
+            Expr::TsAs(a) => written_in_member(file, &a.type_ann, scope),
             Expr::Await(a) => {
                 let (decl_file, ty) = self.value_type(file, &a.arg, scope, depth)?;
                 Some((decl_file, awaited(&ty).clone()))
             }
             Expr::Ident(i) => match scope.locals.get(i.sym.as_ref())?.as_ref()? {
-                Binding::Type(ty) => Some((file.to_path_buf(), ty.clone())),
+                Binding::Type(ty) => written_in_member(file, ty, scope),
                 Binding::Init(init) => self.value_type(file, init, scope, depth + 1),
             },
             Expr::Member(m) if matches!(&*m.obj, Expr::This(_)) => match &m.prop {
@@ -206,6 +206,13 @@ impl EventExtractor<'_> {
             _ => None,
         }
     }
+}
+
+/// A type written in the member, unless it names a class or other binding
+/// the member declares, which shadows the module's declaration of that name.
+fn written_in_member(file: &Path, ty: &TsType, scope: &Scope) -> Option<(PathBuf, TsType)> {
+    let locals: HashSet<String> = scope.locals.keys().cloned().collect();
+    (!mentions(ty, &locals)).then(|| (file.to_path_buf(), ty.clone()))
 }
 
 /// The name of the type `ty` refers to, `| undefined` and `| null` aside.

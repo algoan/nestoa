@@ -126,6 +126,9 @@ fn a_receiver_the_member_shadows_or_that_is_untyped_is_not_followed() {
             class Cat { ownerId = 1; }\n\
             this.client.emit('shadowed', new Cat().ownerId.toHexString());\n\
             this.client.emit('untyped', raw.ownerId.toHexString());\n\
+            const typed: Cat = new Cat();\n\
+            this.client.emit('typed_shadowed', typed.ownerId.toHexString());\n\
+            this.client.emit('asserted_shadowed', (raw as Cat).ownerId.toHexString());\n\
             let later = cat;\n\
             this.client.emit('reassignable', later.ownerId.toHexString());\n\
           }\n\
@@ -153,6 +156,14 @@ fn a_receiver_the_member_shadows_or_that_is_untyped_is_not_followed() {
             (
                 "untyped",
                 &json!({ "x-unresolved": "raw.ownerId.toHexString()" })
+            ),
+            (
+                "typed_shadowed",
+                &json!({ "x-unresolved": "typed.ownerId.toHexString()" })
+            ),
+            (
+                "asserted_shadowed",
+                &json!({ "x-unresolved": "(raw as Cat).ownerId.toHexString()" })
             ),
             (
                 "reassignable",
