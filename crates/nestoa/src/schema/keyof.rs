@@ -1,19 +1,18 @@
 //! `keyof typeof X`, where `X` is an enum or a constant object literal.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexSet;
 use serde_json::{Value, json};
-use swc_ecma_ast::{Expr, Prop, PropName, PropOrSpread, TsEntityName, TsType, TsTypeQueryExpr};
+use swc_common::{BytePos, Spanned};
+use swc_ecma_ast::{
+    Expr, MemberProp, Prop, PropName, PropOrSpread, TsEntityName, TsType, TsTypeQueryExpr,
+};
 
-use crate::constval::dotted_name;
 use crate::symbols::{Project, Symbol, enum_member_values};
 
 use super::SchemaCtx;
-
-/// How many constants a key set may go through, which also stops a constant
-/// spread into itself.
-const MAX_DEPTH: usize = 16;
 
 impl SchemaCtx<'_> {
     /// `keyof typeof X`: the member names of an enum `X`, or the keys of a
@@ -27,7 +26,11 @@ impl SchemaCtx<'_> {
         let TsTypeQueryExpr::TsEntityName(TsEntityName::Ident(id)) = &q.expr_name else {
             return None;
         };
-        let names = value_keys(self.project, file, id.sym.as_ref(), 0)?;
+        let mut reader = KeyReader {
+            project: self.project,
+            constants: HashMap::new(),
+        };
+        let names = reader.value_keys(file, id.sym.as_ref())?;
         Some(if names.is_empty() {
             json!({ "not": {} })
         } else {
@@ -36,69 +39,94 @@ impl SchemaCtx<'_> {
     }
 }
 
-/// The keys of the value `name` names in `file`: an enum's member names, or
-/// the keys of a constant object.
-fn value_keys(
-    project: &Project,
-    file: &Path,
-    name: &str,
-    depth: usize,
-) -> Option<IndexSet<String>> {
-    if let Some((_, Symbol::Enum(e))) = project.resolve(file, name) {
-        return Some(enum_member_values(&e).into_iter().map(|(n, _)| n).collect());
-    }
-    if depth > MAX_DEPTH {
-        return None;
-    }
-    let (decl_file, c) = project.resolve_const(file, name)?;
-    // An annotation replaces the literal's keys, `Record<string, T>` with `string`.
-    if c.is_annotated() {
-        return None;
-    }
-    object_keys(project, &decl_file, c.init(), depth + 1)
+type Keys = IndexSet<String>;
+
+struct KeyReader<'a> {
+    project: &'a Project,
+    /// The keys of each constant read so far, by its initializer, so a
+    /// constant spread many times is read once. `None` while it is being read,
+    /// which stops a constant spread into itself.
+    constants: HashMap<(PathBuf, BytePos), Option<Keys>>,
 }
 
-/// The keys of the object `expr` evaluates to, in source order. `None` when
-/// one of them can't be read: a computed or numeric key, or a spread of
-/// anything but an enum or another such object.
-fn object_keys(
-    project: &Project,
-    file: &Path,
-    expr: &Expr,
-    depth: usize,
-) -> Option<IndexSet<String>> {
-    let o = match without_wrappers(expr) {
-        Expr::Object(o) => o,
-        Expr::Ident(i) => return value_keys(project, file, &i.sym, depth),
-        _ => return None,
-    };
-    let mut keys = IndexSet::new();
-    for prop in &o.props {
-        match prop {
-            PropOrSpread::Spread(s) => {
-                let name = dotted_name(without_wrappers(&s.expr))?;
-                keys.extend(value_keys(project, file, &name, depth)?);
-            }
-            PropOrSpread::Prop(p) => {
-                let key = match p.as_ref() {
-                    Prop::Shorthand(i) => Some(i.sym.to_string()),
-                    Prop::KeyValue(kv) => prop_name(&kv.key),
-                    Prop::Method(m) => prop_name(&m.key),
-                    Prop::Getter(g) => prop_name(&g.key),
-                    Prop::Setter(s) => prop_name(&s.key),
-                    Prop::Assign(_) => None,
-                };
-                keys.insert(key?);
+impl KeyReader<'_> {
+    /// The keys of the value `name` names in `file`: an enum's member names,
+    /// or the keys of a constant object.
+    fn value_keys(&mut self, file: &Path, name: &str) -> Option<Keys> {
+        if let Some((_, Symbol::Enum(e))) = self.project.resolve(file, name) {
+            return Some(enum_member_values(&e).into_iter().map(|(n, _)| n).collect());
+        }
+        let (decl_file, c) = self.project.resolve_const(file, name)?;
+        // An annotation replaces the literal's keys, `Record<string, T>` with `string`.
+        if c.is_annotated() {
+            return None;
+        }
+        let id = (decl_file.clone(), c.init().span_lo());
+        if let Some(seen) = self.constants.get(&id) {
+            return seen.clone();
+        }
+        self.constants.insert(id.clone(), None);
+        // A name inside a namespace may be one of its own declarations,
+        // which a lookup from the file would miss.
+        let scope = (!c.in_namespace()).then_some(decl_file.as_path());
+        let keys = self.object_keys(scope, c.init());
+        self.constants.insert(id, keys.clone());
+        keys
+    }
+
+    /// The keys of the object `expr` evaluates to, in source order. `None`
+    /// when one of them can't be read: a computed or numeric key, a spread of
+    /// anything but an enum or another such object, or a name `scope` can't
+    /// look up.
+    fn object_keys(&mut self, scope: Option<&Path>, expr: &Expr) -> Option<Keys> {
+        let o = match without_wrappers(expr) {
+            Expr::Object(o) => o,
+            Expr::Ident(i) => return self.value_keys(scope?, &i.sym),
+            _ => return None,
+        };
+        let mut keys = Keys::new();
+        for prop in &o.props {
+            match prop {
+                PropOrSpread::Spread(s) => {
+                    let name = entity_name(&s.expr)?;
+                    keys.extend(self.value_keys(scope?, &name)?);
+                }
+                PropOrSpread::Prop(p) => {
+                    let key = match p.as_ref() {
+                        Prop::Shorthand(i) => Some(i.sym.to_string()),
+                        Prop::KeyValue(kv) => prop_name(&kv.key),
+                        Prop::Method(m) => prop_name(&m.key),
+                        Prop::Getter(g) => prop_name(&g.key),
+                        Prop::Setter(s) => prop_name(&s.key),
+                        Prop::Assign(_) => None,
+                    };
+                    keys.insert(key?);
+                }
             }
         }
+        Some(keys)
     }
-    Some(keys)
 }
 
 fn prop_name(key: &PropName) -> Option<String> {
     match key {
         PropName::Ident(i) => Some(i.sym.to_string()),
         PropName::Str(s) => Some(s.value.to_string_lossy().into_owned()),
+        _ => None,
+    }
+}
+
+/// `a.b.c` for a value whose type is the one its name declares: through
+/// `without_wrappers` only, so a cast (`...(A as T)`) is not followed.
+fn entity_name(expr: &Expr) -> Option<String> {
+    match without_wrappers(expr) {
+        Expr::Ident(i) => Some(i.sym.to_string()),
+        Expr::Member(m) => {
+            let MemberProp::Ident(prop) = &m.prop else {
+                return None;
+            };
+            Some(format!("{}.{}", entity_name(&m.obj)?, prop.sym))
+        }
         _ => None,
     }
 }

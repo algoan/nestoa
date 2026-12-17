@@ -198,6 +198,12 @@ impl ConstInit {
         matches!(&self.declarator().name, swc_ecma_ast::Pat::Ident(id) if id.type_ann.is_some())
     }
 
+    /// Whether the variable is declared inside a `namespace`, whose own
+    /// declarations its initializer may name.
+    pub fn in_namespace(&self) -> bool {
+        self.path.len() > 1
+    }
+
     fn declarator(&self) -> &swc_ecma_ast::VarDeclarator {
         let item = item_at(&self.module.body, &self.path).expect("a const's path names an item");
         let Some(Decl::Var(v)) = declaration(item) else {
