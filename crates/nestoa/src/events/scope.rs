@@ -35,6 +35,8 @@ pub(super) struct Scope<'s> {
     pub(super) methods: &'s HashMap<String, Declared>,
     /// The type names the member and its class declare.
     pub(super) types: &'s HashSet<String>,
+    /// The fields typed with a type parameter of the class declaring them.
+    pub(super) generic_fields: &'s HashSet<String>,
 }
 
 #[derive(Clone)]

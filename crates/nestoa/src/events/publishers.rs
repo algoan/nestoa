@@ -10,6 +10,7 @@ use swc_ecma_visit::VisitWith;
 
 use super::consumers::object_pattern;
 use super::infer::{defined_type_name, reads_any};
+use super::members::generic_fields;
 use super::object::{keys_known, object_member};
 use super::scope::{MemberScan, Scope};
 use super::{
@@ -33,6 +34,7 @@ impl<'a> EventExtractor<'a> {
         let chain = class_chain(self.project, file, class);
         let fields = class_fields(&chain);
         let methods = class_methods(&chain);
+        let generic_fields = generic_fields(&chain);
         let tag = strip_suffix_ci(class_name, "Controller").to_string();
         for member in &class.body {
             let mut scan = MemberScan::default();
@@ -83,6 +85,7 @@ impl<'a> EventExtractor<'a> {
                 fields: &fields,
                 methods: &methods,
                 types: &scan.types,
+                generic_fields: &generic_fields,
             };
             for call in &scan.calls {
                 let Some(publisher) = self.publisher_of(call, &fields) else {

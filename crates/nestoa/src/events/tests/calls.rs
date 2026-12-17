@@ -119,7 +119,7 @@ fn a_method_call_has_the_declared_return_type_of_its_receiver_type() {
 
 #[test]
 fn a_receiver_the_member_shadows_or_that_is_untyped_is_not_followed() {
-    let service = "import { Cat } from './pets';\n\
+    let service = "import { Box, Cat } from './pets';\n\
         export class ShelfService {\n\
           constructor(private client: ClientProxy) {}\n\
           adopt(cat: Cat, raw) {\n\
@@ -143,6 +143,13 @@ fn a_receiver_the_member_shadows_or_that_is_untyped_is_not_followed() {
         export class GenericShelf<Cat> {\n\
           constructor(private client: ClientProxy, private pet: Cat) {}\n\
           send() { this.client.emit('class_parameter', this.pet.ownerId.toHexString()); }\n\
+        }\n\
+        export class Holder<Cat> { held: Cat; }\n\
+        export class HeldShelf extends Holder<{ ownerId: { toHexString(): number } }> {\n\
+          constructor(private client: ClientProxy, private kitten: Cat) { super(); }\n\
+          send() { this.client.emit('inherited_parameter', this.held.ownerId.toHexString()); }\n\
+          rename<Cat>() { this.client.emit('field_named_like_a_parameter', this.kitten.ownerId.toHexString()); }\n\
+          sized<T>(box: Box<T>) { this.client.emit('type_argument', box.size()); }\n\
         }";
     let (events, _) = extract(
         "method-calls-shadowed",
@@ -192,6 +199,12 @@ fn a_receiver_the_member_shadows_or_that_is_untyped_is_not_followed() {
                 "class_parameter",
                 &json!({ "x-unresolved": "this.pet.ownerId.toHexString()" })
             ),
+            (
+                "inherited_parameter",
+                &json!({ "x-unresolved": "this.held.ownerId.toHexString()" })
+            ),
+            ("field_named_like_a_parameter", &json!({ "type": "string" })),
+            ("type_argument", &json!({ "type": "number" })),
         ]
     );
 }

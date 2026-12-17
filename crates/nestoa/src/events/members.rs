@@ -79,9 +79,10 @@ impl EventExtractor<'_> {
             },
             Expr::Member(m) if matches!(&*m.obj, Expr::This(_)) => match &m.prop {
                 MemberProp::Ident(name) => {
-                    let (decl_file, ty) = scope.fields.get(name.sym.as_ref())?.clone()?;
-                    // A field typed with a type parameter of the class.
-                    (!mentions(&ty, scope.types)).then_some((decl_file, ty))
+                    if scope.generic_fields.contains(name.sym.as_ref()) {
+                        return None;
+                    }
+                    scope.fields.get(name.sym.as_ref())?.clone()
                 }
                 _ => None,
             },
@@ -251,13 +252,44 @@ fn class_declares(class: &Class, name: &str) -> bool {
     })
 }
 
-/// A type written in the member, unless it names a class, a type parameter
-/// or another type the member or its class declares, which shadows the
-/// module's declaration of that name.
+/// A type written in the member, unless the type its members are looked up
+/// on is a class, a type parameter or another type the member or its class
+/// declares, which shadows the module's declaration of that name.
 fn written_in_member(file: &Path, ty: &TsType, scope: &Scope) -> Option<(PathBuf, TsType)> {
     let mut shadowing: HashSet<String> = scope.locals.keys().cloned().collect();
     shadowing.extend(scope.types.iter().cloned());
-    (!mentions(ty, &shadowing)).then(|| (file.to_path_buf(), ty.clone()))
+    (!looked_up_on_any(ty, &shadowing)).then(|| (file.to_path_buf(), ty.clone()))
+}
+
+/// The fields of a class, inherited ones included, whose members are looked
+/// up on a type parameter of the class declaring them, which is not followed.
+pub(super) fn generic_fields(chain: &[(PathBuf, Class)]) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    let mut generic = HashSet::new();
+    for (i, (_, class)) in chain.iter().enumerate() {
+        let params: HashSet<String> = class
+            .type_params
+            .iter()
+            .flat_map(|p| type_param_names(p))
+            .collect();
+        for (name, declared) in class_fields(&chain[i..=i]) {
+            let typed_generic = declared.is_some_and(|(_, ty)| looked_up_on_any(&ty, &params));
+            if seen.insert(name.clone()) && typed_generic {
+                generic.insert(name);
+            }
+        }
+    }
+    generic
+}
+
+/// Whether the type a value of type `ty` has its members looked up on,
+/// awaited or not, is one of `names`. Type arguments are not: a member whose
+/// type depends on them is left unresolved anyway.
+fn looked_up_on_any(ty: &TsType, names: &HashSet<String>) -> bool {
+    [ty, awaited(ty)]
+        .into_iter()
+        .filter_map(referenced_name)
+        .any(|n| names.contains(n.split('.').next().unwrap_or_default()))
 }
 
 /// The name of the type `ty` refers to, `| undefined` and `| null` aside.
