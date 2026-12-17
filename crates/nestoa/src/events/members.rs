@@ -4,13 +4,18 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use swc_ecma_ast::{Callee, Expr, MemberProp, TsEntityName, TsType, TsTypeElement};
+use swc_common::BytePos;
+use swc_ecma_ast::{
+    Callee, Class, ClassMember, Expr, MemberProp, ParamOrTsParamProp, TsEntityName,
+    TsFnOrConstructorType, TsParamPropParam, TsType, TsTypeElement,
+};
 use swc_ecma_visit::{Visit, VisitWith};
 
 use super::infer::{awaited, reads_any};
 use super::publishers::member_key;
 use super::scope::{Binding, Scope, declared_type};
 use super::{EventExtractor, MAX_INFERENCE_DEPTH, class_chain, class_fields, class_methods};
+use crate::routes::prop_name_text;
 use crate::symbols::Symbol;
 
 #[derive(Clone, Copy)]
@@ -63,6 +68,7 @@ impl EventExtractor<'_> {
             Expr::TsNonNull(n) => self.value_type(file, &n.expr, scope, depth),
             Expr::TsSatisfies(s) => self.value_type(file, &s.expr, scope, depth),
             Expr::TsAs(a) => written_in_member(file, &a.type_ann, scope),
+            Expr::TsTypeAssertion(a) => written_in_member(file, &a.type_ann, scope),
             Expr::Await(a) => {
                 let (decl_file, ty) = self.value_type(file, &a.arg, scope, depth)?;
                 Some((decl_file, awaited(&ty).clone()))
@@ -118,34 +124,38 @@ impl EventExtractor<'_> {
         symbol: &Symbol,
         name: &str,
         kind: Member,
-        walked: &mut HashSet<(PathBuf, String)>,
+        walked: &mut HashSet<(PathBuf, BytePos)>,
     ) -> Option<(PathBuf, TsType)> {
-        if !walked.insert((file.to_path_buf(), symbol.name())) {
-            return None;
-        }
         match symbol {
             Symbol::Class(class) => {
                 let chain = class_chain(self.project, file, class);
+                // The nearest class declaring `name` hides it in the ones it extends.
+                let owner = chain.iter().position(|(_, c)| class_declares(c, name))?;
+                let own = &chain[owner..=owner];
                 let found = match kind {
-                    Member::Field => class_fields(&chain).remove(name),
-                    Member::Method => class_methods(&chain).remove(name),
+                    Member::Field => class_fields(own).remove(name),
+                    Member::Method => class_methods(own).remove(name),
                 }??;
-                let mut params = HashSet::new();
-                for (_, c) in &chain {
-                    params.extend(c.type_params.iter().flat_map(|p| type_param_names(p)));
-                    // A method's own type parameters are in scope of its return type.
-                    for member in &c.body {
-                        if let swc_ecma_ast::ClassMember::Method(m) = member
-                            && crate::routes::prop_name_text(&m.key) == name
-                        {
-                            let own = m.function.type_params.as_deref();
-                            params.extend(own.into_iter().flat_map(type_param_names));
-                        }
+                let class = &own[0].1;
+                let mut params: HashSet<String> = class
+                    .type_params
+                    .iter()
+                    .flat_map(|p| type_param_names(p))
+                    .collect();
+                for member in &class.body {
+                    if let ClassMember::Method(m) = member
+                        && prop_name_text(&m.key) == name
+                    {
+                        let generics = m.function.type_params.as_deref();
+                        params.extend(generics.into_iter().flat_map(type_param_names));
                     }
                 }
                 (!mentions(&found.1, &params)).then_some(found)
             }
             Symbol::Interface(interface) => {
+                if !walked.insert((file.to_path_buf(), interface.span.lo)) {
+                    return None;
+                }
                 let mut params: HashSet<String> = interface
                     .decls()
                     .flat_map(|d| d.type_params.as_deref())
@@ -153,39 +163,51 @@ impl EventExtractor<'_> {
                     .collect();
                 let elements: Vec<&TsTypeElement> =
                     interface.decls().flat_map(|d| &d.body.body).collect();
-                let own = match kind {
-                    Member::Field => elements.iter().find_map(|el| match el {
-                        TsTypeElement::TsPropertySignature(p) if key_is(&p.key, name) => Some(
-                            p.type_ann
-                                .as_ref()
-                                .map(|t| declared_type(&t.type_ann, p.optional)),
-                        ),
-                        _ => None,
-                    }),
-                    Member::Method => {
-                        let signatures: Vec<_> = elements
-                            .iter()
-                            .filter_map(|el| match el {
-                                TsTypeElement::TsMethodSignature(m) if key_is(&m.key, name) => {
-                                    Some(m)
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        for m in &signatures {
-                            params.extend(
-                                m.type_params
-                                    .as_deref()
-                                    .into_iter()
-                                    .flat_map(type_param_names),
-                            );
+                let property = elements.iter().find_map(|el| match el {
+                    TsTypeElement::TsPropertySignature(p) if key_is(&p.key, p.computed, name) => {
+                        Some(p)
+                    }
+                    _ => None,
+                });
+                let methods: Vec<_> = elements
+                    .iter()
+                    .filter_map(|el| match el {
+                        TsTypeElement::TsMethodSignature(m) if key_is(&m.key, m.computed, name) => {
+                            Some(m)
                         }
-                        (!signatures.is_empty()).then(|| {
+                        _ => None,
+                    })
+                    .collect();
+                let own = match (property, kind) {
+                    (Some(p), Member::Field) => Some(
+                        p.type_ann
+                            .as_ref()
+                            .map(|t| declared_type(&t.type_ann, p.optional)),
+                    ),
+                    // A property holding a function hides an inherited method too.
+                    (Some(p), Member::Method) => Some(p.type_ann.as_ref().and_then(|t| {
+                        let TsType::TsFnOrConstructorType(TsFnOrConstructorType::TsFnType(f)) =
+                            &*t.type_ann
+                        else {
+                            return None;
+                        };
+                        let generics = f.type_params.as_deref();
+                        params.extend(generics.into_iter().flat_map(type_param_names));
+                        Some((*f.type_ann.type_ann).clone())
+                    })),
+                    (None, _) if methods.is_empty() => None,
+                    (None, Member::Field) => Some(None),
+                    (None, Member::Method) => {
+                        for m in &methods {
+                            let generics = m.type_params.as_deref();
+                            params.extend(generics.into_iter().flat_map(type_param_names));
+                        }
+                        Some(
                             super::callable_return(
-                                signatures.iter().map(|m| (false, m.type_ann.as_deref())),
+                                methods.iter().map(|m| (false, m.type_ann.as_deref())),
                             )
-                            .cloned()
-                        })
+                            .cloned(),
+                        )
                     }
                 };
                 match own {
@@ -206,6 +228,23 @@ impl EventExtractor<'_> {
             _ => None,
         }
     }
+}
+
+/// Whether a class declares the instance member `name`: a field, a
+/// constructor parameter property, a method or an accessor.
+fn class_declares(class: &Class, name: &str) -> bool {
+    class.body.iter().any(|member| match member {
+        ClassMember::ClassProp(p) => !p.is_static && prop_name_text(&p.key) == name,
+        ClassMember::Method(m) => !m.is_static && prop_name_text(&m.key) == name,
+        ClassMember::Constructor(c) => c.params.iter().any(|p| match p {
+            ParamOrTsParamProp::TsParamProp(p) => match &p.param {
+                TsParamPropParam::Ident(i) => i.id.sym == name,
+                TsParamPropParam::Assign(a) => a.left.as_ident().is_some_and(|i| i.id.sym == name),
+            },
+            ParamOrTsParamProp::Param(_) => false,
+        }),
+        _ => false,
+    })
 }
 
 /// A type written in the member, unless it names a class or other binding
@@ -243,9 +282,11 @@ fn entity_text(name: &TsEntityName) -> String {
     }
 }
 
-fn key_is(key: &Expr, name: &str) -> bool {
+/// Whether an interface member's key is `name`; a computed key only when it
+/// is a string literal.
+fn key_is(key: &Expr, computed: bool, name: &str) -> bool {
     match key {
-        Expr::Ident(i) => i.sym == name,
+        Expr::Ident(i) => !computed && i.sym == name,
         Expr::Lit(swc_ecma_ast::Lit::Str(s)) => s.value == name,
         _ => false,
     }

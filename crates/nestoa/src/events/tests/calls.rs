@@ -172,3 +172,52 @@ fn a_receiver_the_member_shadows_or_that_is_untyped_is_not_followed() {
         ]
     );
 }
+
+#[test]
+fn the_nearest_declaration_of_a_member_hides_the_inherited_ones() {
+    let shapes = "export class Reading { level: number; }\n\
+        export class Base { read(): Reading { return null as any; } value(): string | number { return 1; } }\n\
+        export class Derived<Reading> extends Base { value = () => 1; }\n\
+        export interface Measured { value(): string | number; }\n\
+        export interface Gauge extends Measured { value: () => number; }\n\
+        const label = 'count' as const;\n\
+        export interface Named { label(): string; }\n\
+        export interface Pet extends Named { [label](): number; }\n\
+        export namespace A { export interface Entry { text(): string; } }\n\
+        export namespace B { export interface Entry extends A.Entry {} }";
+    let service = "import { B, Derived, Gauge, Pet } from './shapes';\n\
+        export class ShelfService {\n\
+          constructor(private client: ClientProxy) {}\n\
+          adopt(derived: Derived<string>, gauge: Gauge, pet: Pet, entry: B.Entry, raw: unknown) {\n\
+            this.client.emit('unrelated_parameter', derived.read());\n\
+            this.client.emit('class_field', derived.value());\n\
+            this.client.emit('interface_property', gauge.value());\n\
+            this.client.emit('computed_key', pet.label());\n\
+            this.client.emit('namespaces', entry.text());\n\
+            this.client.emit('angle_bracket', (<Pet>raw).label());\n\
+          }\n\
+        }";
+    let (events, _) = extract(
+        "method-calls-nearest",
+        &[("shapes.ts", shapes), ("shelf.service.ts", service)],
+        AsyncApi::default(),
+    );
+    let ops: Vec<(&str, &Value)> = events
+        .iter()
+        .map(|e| (e.channel.as_str(), &e.payload))
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            (
+                "unrelated_parameter",
+                &json!({ "$ref": "#/components/schemas/Reading" })
+            ),
+            ("class_field", &json!({ "x-unresolved": "derived.value()" })),
+            ("interface_property", &json!({ "type": "number" })),
+            ("computed_key", &json!({ "type": "string" })),
+            ("namespaces", &json!({ "type": "string" })),
+            ("angle_bracket", &json!({ "type": "string" })),
+        ]
+    );
+}
